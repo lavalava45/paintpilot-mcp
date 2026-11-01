@@ -6,6 +6,8 @@ GitHub Releases, and its MCPB remains direct Photoshop Tools only.
 
 ## Product objective
 
+**Product decision 01.11.2026:** the official MCP Registry must reference a **two-mode** PaintPilot MCPB, not the currently published `preview.1` Tools-only package. One MCPB install provides both `tools` and `painting` as selectable modes (one active mode per MCP connection). This is an explicit user requirement; do not treat a registry-valid Tools-only descriptor as release-complete. The old local-only Tools-only registry draft was withdrawn. Registry publication remains gated on a public two-mode release and its exact download URL/checksum.
+
 Distribute **one Windows MCPB** that supports both Painting Mode (Guard required)
 and Photoshop Tools (direct operations), and make upgrades preserve user state
 and the registered UXP companion path.

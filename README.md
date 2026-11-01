@@ -1,4 +1,6 @@
-# Photoshop MCP — Digital Painting Edition
+# PaintPilot — AI Painting & Photoshop MCP
+
+**An open-source MCP bridge for AI agents to paint and edit with real Adobe Photoshop tools and layers on Windows.** Requires a separately installed copy of Photoshop; experimental Developer Preview, not an autonomous professional-art guarantee.
 
 [Русский](README.ru.md) · **English**
 
@@ -16,9 +18,9 @@ These are scoped pilot workflows, not guarantees of unattended professional-qual
 
 **Which Guards apply to each profile?** See the [guard-by-guard comparison](docs/en/painting-profiles.md#guard-by-guard-comparison) for shared technical safety, conditional artistic contracts, stricter Nontrivial requirements and plans to qualify Guards individually. Neither painting profile is the separate direct Photoshop Tools mode.
 
-Independently maintained MCP system for AI-driven digital painting and evidence-bound Photoshop automation on Windows.
+Independently maintained MCP system for AI-driven digital painting and evidence-bound Photoshop automation on Windows. Previously known as **Photoshop MCP — Digital Painting Edition**; the historical package/server identifiers are retained for compatibility.
 
-**Project:** [lavalava45/photoshop-mcp-digital-painting](https://github.com/lavalava45/paintpilot-mcp)<br>
+**Project:** [PaintPilot · lavalava45/paintpilot-mcp](https://github.com/lavalava45/paintpilot-mcp)<br>
 **Historical provenance:** [`NOTICE`](NOTICE)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
