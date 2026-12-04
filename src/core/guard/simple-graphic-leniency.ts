@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { ToolRegistry } from '../tool-registry.js';
 import { paintingMethodCapabilities } from '../painting-method-palette.js';
+import { resolveLayerRollbackValue } from '../layer-contract-fields.js';
 
 type Row = Record<string, any>;
 export interface SimpleGraphicNotice { code: 'simple_graphic_auto_fix' | 'simple_graphic_warn'; message: string }
@@ -96,13 +97,16 @@ export function normalizeSimpleGraphicPass(
     }
     if (row(pass.logical_layer)?.decision === 'create-new'
       && pass.layer_separation_check === undefined) {
-      pass.layer_separation_check = {
-        change_kind: 'new-plane', substantial: true, rollback_value: 'moderate',
-        independent_adjustment_expected: true,
-        reasons: ['One independently editable canvas field is created with an exact step reference.'],
-      };
-      notices.push({ code: 'simple_graphic_auto_fix',
-        message: 'Derived layer separation for one exact canvas create-and-paint transaction; no owner was merged or retargeted.' });
+      const rollback = resolveLayerRollbackValue(row(pass.logical_layer)?.rollback_value, undefined, 'moderate');
+      if (rollback.ok) {
+        pass.layer_separation_check = {
+          change_kind: 'new-plane', substantial: true, rollback_value: rollback.value,
+          independent_adjustment_expected: true,
+          reasons: ['One independently editable canvas field is created with an exact step reference.'],
+        };
+        notices.push({ code: 'simple_graphic_auto_fix',
+          message: 'Derived layer separation for one exact canvas create-and-paint transaction; no owner was merged or retargeted.' });
+      }
     }
     if (pass.material_role === undefined) {
       notices.push({ code: 'simple_graphic_warn',

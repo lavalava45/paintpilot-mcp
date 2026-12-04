@@ -17,7 +17,8 @@ import {
   currentStableCommandId,
   currentToolExecutionContext,
 } from '../core/execution-context.js';
-import { listStampMotifProfiles } from '../core/brush-pack-profile.js';
+import { listStampMotifProfiles, resolveFootprintBinding } from '../core/brush-pack-profile.js';
+import { observeBrushInventory } from '../core/brush-inventory-observation.js';
 import {
   atomicFailureFromError,
   atomicSuccess,
@@ -44,6 +45,73 @@ function brushSetterNotApplied(
 
 const PAINT_TOOLS = ['BRUSH', 'PENCIL', 'ERASER', 'SMUDGE'] as const;
 type PaintTool = (typeof PAINT_TOOLS)[number];
+
+async function resolvePaintingFootprint(value: unknown) {
+  if (typeof value !== 'string') throw exactNotExecutedError('brush_footprint_profile_invalid', 'footprint_invalid_before_dispatch');
+  try {
+    return resolveFootprintBinding(value, { installedInventory: await observeBrushInventory() });
+  } catch (error) {
+    throw exactNotExecutedError(error instanceof Error ? error.message : String(error), 'footprint_unverified_before_dispatch');
+  }
+}
+
+export function requireFootprintPaintEvidence(data: Record<string, unknown>, profileId: string) {
+  const evidence = data.footprint_pixel_evidence as Record<string, unknown> | undefined;
+  const width = evidence?.document_width;
+  const height = evidence?.document_height;
+  const hasDimensions = width !== undefined || height !== undefined;
+  const area = typeof width === 'number' && typeof height === 'number' && Number.isSafeInteger(width)
+    && Number.isSafeInteger(height) && width > 0 && height > 0 && Number.isSafeInteger(width * height) ? width * height : undefined;
+  if (data.ok !== true || data.history_committed !== true || data.footprint_configuration_verified !== true
+    || data.footprint_profile_id !== profileId || evidence?.protocol !== 'photoshop.footprint.target_pixels.v1'
+    || evidence.target_status !== 'changed' || evidence.component_size !== 8
+    || typeof evidence.target_changed_pixels !== 'number' || !Number.isSafeInteger(evidence.target_changed_pixels)
+    || evidence.target_changed_pixels <= 0 || (hasDimensions && area === undefined)
+    || evidence.target_changed_pixels > (area ?? 16777216))
+    throw new Error(data.history_committed === false && evidence?.target_status === 'no-effect'
+      ? 'brush_footprint_no_pixel_effect: batch rolled back' : 'brush_footprint_execution_unverified');
+  return evidence;
+}
+
+/** Compact evidence for the existing review, even when AUTO splits the pass.
+ * A legacy receipt or invalid mode readback never becomes artistic proof. */
+export function summarizeFootprintModes(binding: ReturnType<typeof resolveFootprintBinding>, kind: 'strokes' | 'dabs', values: unknown[]) {
+  const sampleModes = binding.sample_modes?.[kind] ?? [];
+  const keys = ['size', 'opacity', 'flow'] as const;
+  const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  const options = record(binding.raw_options.currentToolOptions);
+  const rawNumber = (value: unknown) => {
+    const candidate = typeof value === 'number' ? value : record(value)._value ?? record(value).value;
+    return typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : null;
+  };
+  const configurationMode = { size: rawNumber(record(options.brush).diameter), opacity: rawNumber(options.opacity), flow: rawNumber(options.flow) };
+  const batches = values.map(record);
+  const ranges = Object.fromEntries(keys.map(key => {
+    const measured = batches.map(batch => record(record(batch.applied_ranges)[key]));
+    const valid = measured.length > 0 && measured.every(range => typeof range.min === 'number' && typeof range.max === 'number'
+      && Number.isFinite(range.min) && Number.isFinite(range.max) && range.min <= range.max && range.min >= (key === 'size' ? Number.MIN_VALUE : 0)
+      && (key === 'size' || range.max <= 100));
+    return [key, valid ? { min: Math.min(...measured.map(range => Number(range.min))), max: Math.max(...measured.map(range => Number(range.max))) } : null];
+  }));
+  const sampleMatches = (batch: Record<string, unknown>) => Array.isArray(batch.sample_modes) && batch.sample_modes.length === sampleModes.length
+    && batch.sample_modes.every((mode, i) => keys.every(key => record(mode)[key] === sampleModes[i]?.[key]));
+  const complete = keys.every(key => ranges[key] !== null) && batches.length > 0 && batches.every(sampleMatches) && sampleModes.length > 0;
+  const withinSample = keys.every(key => ranges[key] && sampleModes.some(mode => mode[key] === ranges[key]!.min)
+    && sampleModes.some(mode => mode[key] === ranges[key]!.max));
+  const relation = complete && batches.some(batch => batch.mode_relation === 'changed') ? 'changed'
+    : complete && withinSample && batches.every(batch => batch.mode_relation === 'matches-sample') ? 'matches-sample' : 'unverified';
+  return { configuration_mode: configurationMode, sample: sampleModes.length === 1 ? sampleModes[0] : null, sample_modes: sampleModes,
+    sample_mode_source: sampleModes.length ? 'native-probe-readback' : 'unavailable', applied_ranges: ranges, mode_relation: relation,
+    artistic_result: 'not-assessed', individual_marks: 'not-assessed',
+    review_guidance: 'Configuration is verified; actual artistic mark and composition visibility remain unassessed. Use the existing canvas review, not an obligatory new probe.' };
+}
+
+function verifyNativeStrokeCommandCount(data: Record<string, unknown>, expected: number): void {
+  // Earlier companions did not report the explicit count. They retain the
+  // old successful-batch contract; a contradictory new receipt is uncertain.
+  if (data.executed_stroke_command_count !== undefined && data.executed_stroke_command_count !== expected)
+    throw new Error('paint_native_stroke_command_count_unverified');
+}
 
 interface PaintPoint {
   x: number;
@@ -933,7 +1001,7 @@ export function createPaintingTools(
       tool: {
         name: 'photoshop_paint_strokes',
         description:
-          'Paint one or many raster strokes on the active layer using Photoshop path stroking. BRUSH supports optional Bezier handles, closed paths, simulated pressure, per-stroke color/size/opacity/flow overrides and interpolated dynamics. Omitted size/opacity/flow use the prepared brush baseline, not the preceding stroke; local overrides are restored after each internal batch. Persistent settings belong to photoshop_set_brush. For a pencil drawing, prefer controlled BRUSH lines; the artistic medium does not require native PENCIL. PENCIL, SMUDGE and ERASER use their current Photoshop tool settings; explicit size/opacity/flow/dynamics overrides are fail-closed until live-proven for those mechanisms, and SMUDGE/ERASER do not accept color overrides. AUTO batching proactively splits expensive mixed batches into short UXP commands; small batches remain one history step.',
+          'Paint one or many raster strokes on the active layer using Photoshop path stroking. BRUSH supports optional Bezier handles, closed paths, simulated pressure, per-stroke color/size/opacity/flow overrides and interpolated dynamics. Omitted size/opacity/flow use the prepared brush baseline, not the preceding stroke; local overrides are restored after each internal batch. Persistent settings belong to photoshop_set_brush. For a pencil drawing, prefer controlled BRUSH lines; the artistic medium does not require native PENCIL. PENCIL, SMUDGE and ERASER use their current Photoshop tool settings; explicit size/opacity/flow/dynamics overrides are fail-closed until live-proven for those mechanisms, and SMUDGE/ERASER do not accept color overrides. AUTO batching proactively splits expensive mixed batches into short UXP commands; small batches remain one history step. Counts describe executed commands, not visible marks. A reviewed footprint confirms target-layer change at batch scope only; use a bounded separate pass and existing region review for a critical individual detail.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1032,6 +1100,7 @@ export function createPaintingTools(
               type: 'string', enum: ['layer-pixels', 'layer-mask'], default: 'layer-pixels',
               description: 'layer-mask edits the pinned layer mask reversibly, preserving source pixels. Requires explicit document_id/layer_id and BRUSH strokes with grayscale color: black hides, white reveals. Creates a reveal-all mask if absent; respects an existing selection and mask. Size/opacity/flow and dynamics retain BRUSH semantics. Never apply/flatten the mask for ordinary edge repair.',
             },
+            footprint_profile_id: { type: 'string', description: 'Optional reviewed installed-brush footprint, not an exact preset claim. Guard/UXP revalidate configuration; size/opacity/flow overrides remain allowed. Result reports sample and applied mode, and target-layer change for the batch, not individual mark or composite visibility. Use the existing review. Only ordinary BRUSH raster strokes, not exclusive packs or masks.' },
             batch_mode: {
               type: 'string',
               enum: ['AUTO', 'SINGLE_HISTORY'],
@@ -1153,7 +1222,7 @@ export function createPaintingTools(
       tool: {
         name: 'photoshop_paint_dabs',
         description:
-          'Paint many brush dabs/stamps efficiently on the active raster layer. Dabs with identical color/size/opacity/flow are grouped, then internally chunked into small Photoshop multi-subpath strokes for timeout resilience. Omitted size/opacity/flow use the prepared brush baseline, not the preceding dab group; local overrides are restored after each internal batch. Persistent settings belong to photoshop_set_brush. Intended for stippling, overlapping dab chains, soft tonal buildup, texture, and photorealistic painting passes.',
+          'Paint many brush dabs/stamps efficiently on the active raster layer. Dabs with identical color/size/opacity/flow are grouped, then internally chunked into small Photoshop multi-subpath strokes for timeout resilience. Omitted size/opacity/flow use the prepared brush baseline, not the preceding dab group; local overrides are restored after each internal batch. Persistent settings belong to photoshop_set_brush. Intended for stippling, overlapping dab chains, soft tonal buildup, texture, and photorealistic painting passes. Counts describe executed native group commands and submitted dab points, not individually visible marks. Review a critical individual detail in its own bounded pass.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1182,6 +1251,7 @@ export function createPaintingTools(
                 required: ['x', 'y'],
               },
             },
+            footprint_profile_id: { type: 'string', description: 'Optional reviewed installed-brush footprint. Revalidate native configuration; size/opacity/flow overrides remain allowed. Report sample and applied mode, and batch target-layer change, not individual mark or composite visibility. Use the existing review. Does not certify preset identity.' },
             layer_id: {
               type: 'number',
               minimum: 1,
@@ -1388,7 +1458,9 @@ async function selectBrushPreset(
       requires_replan: true,
       safe_generic_brush_replan: {
         only_if_exact_preset_not_required: true,
-        method_id: 'hard-brush-line',
+        artistic_suitability: 'unverified',
+        method_selection: 'Use the existing painting method palette with the original visual intent, construction role and style contract; do not substitute a hard line or flat fill for an unmet medium requirement.',
+        retain_style_debt_if_no_suitable_method: true,
         preparation_tool: 'photoshop_set_brush',
         painting_tool: 'photoshop_paint_strokes',
         preset_selection_required: false,
@@ -1415,7 +1487,14 @@ async function selectBrushPreset(
 async function getBrushSettings(backendRouter: PhotoshopBackendRouter): Promise<ToolResult> {
   try {
     const parsed = await backendRouter.readBrushSettings();
-    return atomicSuccess('Brush settings read', { settings: parsed.settings });
+    return atomicSuccess('Brush settings read', {
+      settings: parsed.settings,
+      ...(parsed.observed_fields ? { observed_fields: parsed.observed_fields } : {}),
+      ...(parsed.preset_identity ? { preset_identity: parsed.preset_identity } : {
+        preset_identity: { status: 'unavailable', observed_preset: null },
+      }),
+      ...(parsed.brush_tip ? { brush_tip: parsed.brush_tip } : {}),
+    });
   } catch (error) {
     return atomicFailureFromError(error);
   }
@@ -1576,6 +1655,9 @@ async function paintStrokes(
     }
     const batches = rawMode === 'SINGLE_HISTORY' ? [renderStrokes] : chunkPaintStrokes(renderStrokes);
     await backendRouter.backendFor('painting.strokes');
+    const footprint = args.footprint_profile_id === undefined ? undefined : await resolvePaintingFootprint(args.footprint_profile_id);
+    if (footprint && (paintTargetMode !== 'layer-pixels' || inputStrokes.some(stroke => stroke.tool !== 'BRUSH')))
+      throw exactNotExecutedError('brush_footprint_requires_raster_brush_strokes', 'footprint_invalid_before_dispatch');
     const documentId =
       typeof args.document_id === 'number' &&
       Number.isSafeInteger(args.document_id) &&
@@ -1588,6 +1670,8 @@ async function paintStrokes(
     let pathCoordinateScale: unknown;
     let strokeToolReadiness: unknown;
     let paintTarget: unknown;
+    const footprintPixels: unknown[] = [];
+    const footprintModes: unknown[] = [];
     let completed = 0;
     const stableCommandBase = currentStableCommandId();
     const stableCommandIds: string[] = [];
@@ -1605,6 +1689,7 @@ async function paintStrokes(
           ...(documentId !== undefined ? { document_id: documentId } : {}),
           ...(layerId !== undefined ? { layer_id: layerId } : {}),
           strokes: batches[i],
+          ...(footprint ? { footprint_binding: footprint } : {}),
           ...(paintTargetMode === 'layer-mask' ? { paint_target: 'layer-mask' as const } : {}),
         }, stableCommandId);
         if (!result.ok || !result.data) {
@@ -1615,6 +1700,11 @@ async function paintStrokes(
         }
         if (stableCommandId) stableCommandIds.push(stableCommandId);
         const parsed = result.data;
+        verifyNativeStrokeCommandCount(parsed, batches[i].length);
+        if (footprint) {
+          footprintPixels.push(requireFootprintPaintEvidence(parsed, footprint.profile_id));
+          footprintModes.push(parsed.footprint_mode_evidence ?? { mode_relation: 'unverified', artistic_result: 'not-assessed' });
+        }
         if (paintTargetMode === 'layer-mask' && (parsed.original_preserved !== true
           || parsed.paint_channel !== 'layer-mask' || parsed.layer_id !== layerId)) {
           throw new Error('mask_paint_outcome_unconfirmed: exact mask target and original preservation required');
@@ -1637,10 +1727,14 @@ async function paintStrokes(
       }
     }
 
-    return atomicSuccess(`Painted ${inputStrokes.length} stroke${inputStrokes.length === 1 ? '' : 's'}`, {
+    return atomicSuccess(`Executed ${completed} native stroke commands${footprint ? '; target layer pixels changed in each completed batch' : ''}; individual mark visibility not assessed`, {
       stroke_count: inputStrokes.length,
       render_stroke_count: renderStrokes.length,
+      executed_stroke_command_count: completed,
+      individual_marks_verified: false,
+      composition_visibility_verified: false,
       dynamic_stroke_count: inputStrokes.filter((stroke) => stroke.dynamics !== undefined).length,
+      ...(footprint ? { footprint_profile_id: footprint.profile_id, footprint_configuration_verified: true, footprint_mode_evidence: summarizeFootprintModes(footprint, 'strokes', footprintModes), footprint_pixel_evidence: footprintPixels, target_layer_pixel_change_verified: true, preset_identity_verified: false } : {}),
       batch_mode: rawMode,
       batch_count: batches.length,
       history_steps: batches.length,
@@ -1656,7 +1750,7 @@ async function paintStrokes(
       ...(paintTargetMode === 'layer-mask' ? { paint_channel: 'layer-mask', original_preserved: true } : {}),
     });
   } catch (error) {
-    return atomicFailureFromError(dispatchStarted ? error : exactNotExecutedError(
+    return atomicFailureFromError(dispatchStarted || exactNotExecutedResultFields(error) ? error : exactNotExecutedError(
       error instanceof Error ? error.message : String(error), 'stroke_validation_or_readiness_rejected_before_dispatch'
     ));
   }
@@ -1727,6 +1821,7 @@ async function paintDabs(
     const uniqueStyleCount = new Set(dabs.map((dab) => paintDabStyleKey(dab))).size;
     const centerBounds = paintDabCenterBounds(dabs);
     await backendRouter.backendFor('painting.dabs');
+    const footprint = args.footprint_profile_id === undefined ? undefined : await resolvePaintingFootprint(args.footprint_profile_id);
     const documentId =
       typeof args.document_id === 'number' &&
       Number.isSafeInteger(args.document_id) &&
@@ -1734,6 +1829,8 @@ async function paintDabs(
         ? args.document_id
         : undefined;
     const batchDurationsMs: number[] = [];
+    const footprintPixels: unknown[] = [];
+    const footprintModes: unknown[] = [];
     const startedAt = Date.now();
     let layerName: unknown;
     let paintTarget: unknown;
@@ -1753,10 +1850,16 @@ async function paintDabs(
           ...(documentId !== undefined ? { document_id: documentId } : {}),
           ...(layerId !== undefined ? { layer_id: layerId } : {}),
           groups: batches[i],
+          ...(footprint ? { footprint_binding: footprint } : {}),
         }, stableCommandId);
         if (!result.ok || !result.data) throw new Error(result.error ?? 'uxp_paint_dabs_failed');
         if (stableCommandId) stableCommandIds.push(stableCommandId);
         const parsed = result.data;
+        verifyNativeStrokeCommandCount(parsed, batches[i].length);
+        if (footprint) {
+          footprintPixels.push(requireFootprintPaintEvidence(parsed, footprint.profile_id));
+          footprintModes.push(parsed.footprint_mode_evidence ?? { mode_relation: 'unverified', artistic_result: 'not-assessed' });
+        }
         batchDurationsMs.push(Date.now() - batchStartedAt);
         layerName = parsed.layer_name;
         paintTarget = parsed.paint_target;
@@ -1772,8 +1875,13 @@ async function paintDabs(
         );
       }
     }
-    return atomicSuccess(`Painted ${dabs.length} dab${dabs.length === 1 ? '' : 's'}`, {
+    const executedCommandCount = batches.reduce((sum, batch) => sum + batch.length, 0);
+    return atomicSuccess(`Executed ${executedCommandCount} native stroke commands for ${completed} dab points${footprint ? '; target layer pixels changed in each completed batch' : ''}; individual mark visibility not assessed`, {
       dab_count: dabs.length,
+      executed_stroke_command_count: executedCommandCount,
+      individual_marks_verified: false,
+      composition_visibility_verified: false,
+      ...(footprint ? { footprint_profile_id: footprint.profile_id, footprint_configuration_verified: true, footprint_mode_evidence: summarizeFootprintModes(footprint, 'dabs', footprintModes), footprint_pixel_evidence: footprintPixels, target_layer_pixel_change_verified: true, preset_identity_verified: false } : {}),
       group_count: groups.length,
       style_run_count: groups.length,
       unique_style_count: uniqueStyleCount,
@@ -1818,15 +1926,15 @@ async function paintStampInstances(
     const profileId = typeof args.stamp_profile_id === 'string' ? args.stamp_profile_id.trim() : '';
     const presetName = typeof args.preset_name === 'string' ? args.preset_name.trim() : '';
     if (!brushPackId || !profileId || !presetName) throw new Error('brush_pack_id, stamp_profile_id and preset_name are required');
-    const profile = listStampMotifProfiles(brushPackId).find(row => row.profile_id === profileId);
+    const guardOperationId = currentToolExecutionContext()?.guardOperationId;
+    if (!guardOperationId) throw new Error('guard_required: stamp-instance placement requires a Guard-owned semantic pass');
+    const profile = listStampMotifProfiles(brushPackId, { installedInventory: await observeBrushInventory() }).find(row => row.profile_id === profileId);
     if (!profile) throw new Error(`stamp_profile_not_found: ${profileId}`);
     if (profile.preset_name !== presetName) {
       throw new Error(`stamp_profile_preset_mismatch: profile=${profile.preset_name} requested=${presetName}`);
     }
     const backend = await backendRouter.backendFor('painting.stamp_instances');
     if (backend.kind !== 'uxp') throw new Error('capability_unavailable: painting.stamp_instances requires UXP');
-    const guardOperationId = currentToolExecutionContext()?.guardOperationId;
-    if (!guardOperationId) throw new Error('guard_required: stamp-instance placement requires a Guard-owned semantic pass');
     const stableCommandBase = currentStableCommandId() ?? guardOperationId;
     const digest = createHash('sha256').update(JSON.stringify({
       document_id: documentId ?? null,

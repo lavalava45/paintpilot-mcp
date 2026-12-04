@@ -64,6 +64,8 @@ describe('commentary mode content contract', () => {
     const guide = paintingGuideText();
     expect(guide).toContain('preset_verification.source=unavailable');
     expect(guide).toContain('hard-brush-line');
+    expect(guide).toContain('not a default hard-brush-line');
+    expect(guide).toContain('retain style debt if no suitable method is verified');
     expect(guide).toContain('photoshop_set_brush');
     expect(guide).toContain('photoshop_paint_strokes');
     expect(guide).toContain('required exact preset');

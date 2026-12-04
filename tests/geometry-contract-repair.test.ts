@@ -135,7 +135,10 @@ describe('geometry contract repair (offline only)', () => {
   });
 
   it('stops a second malformed technical attempt even with a new key/error fingerprint, while allowing a valid correction', async () => {
-    const previous = { recent_geometry_contract_attempts: [{ problem_id: saved.next_pass.problem_id, outcome: 'rejected', error_codes: ['geometry_contract_invalid'] }] };
+    const incarnation = corrected().next_pass.scene_geometry_model.source_frame.document_incarnation;
+    const first = body(await compileGuardCycle(saved, store({ document_incarnation_id: incarnation }), registry()));
+    expect(first.semantic_retry).toBeDefined();
+    const previous = { document_incarnation_id: incarnation, recent_semantic_retry_attempts: [{ outcome: 'rejected', semantic_retry: first.semantic_retry }] };
     const retry = structuredClone(saved);
     retry.next_pass.request_key = 'different-key';
     const response = body(await compileGuardCycle(retry, store(previous), registry()));

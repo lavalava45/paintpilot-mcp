@@ -62,6 +62,21 @@ export function normalizePaintingCompletion(value: any) {
   };
 }
 
+function completionIncarnation(state: any): string | null {
+  return state?.document_incarnation_id ?? state?.document_instance?.host_witness?.token
+    ?? state?.document_instance?.bootstrap_operation_id ?? null;
+}
+
+export function paintingCompletionMatchesFrame(review: any, state: any): boolean {
+  const incarnation = completionIncarnation(state);
+  const brief = state?.original_brief;
+  return Boolean(review?.scope === 'whole-brief' && state?.current_frame?.sha256
+    && typeof brief === 'string' && brief.trim()
+    && review.frame_sha256 === state.current_frame.sha256
+    && review.brief_sha256 === createHash('sha256').update(brief).digest('hex')
+    && incarnation && review.document_incarnation_id === incarnation);
+}
+
 export function bindPaintingCompletion(value: any, state: any, frameSha: string) {
   const completion = normalizePaintingCompletion(value);
   if (!completion) return undefined;
@@ -71,6 +86,7 @@ export function bindPaintingCompletion(value: any, state: any, frameSha: string)
     ...completion,
     frame_sha256: frameSha,
     brief_sha256: createHash('sha256').update(state.original_brief).digest('hex'),
+    document_incarnation_id: completionIncarnation(state),
   };
 }
 
@@ -80,7 +96,7 @@ export function currentFrameCriticApproval(state: any): boolean {
   const critic = state?.chat_critic_review;
   const frameSha = state?.current_frame?.sha256;
   const brief = state?.original_brief;
-  const incarnation = state?.document_incarnation_id ?? state?.document_instance?.host_witness?.token;
+  const incarnation = completionIncarnation(state);
   return Boolean(critic && typeof frameSha === 'string' && frameSha
     && typeof brief === 'string' && brief.trim()
     && critic.protocol === CHAT_CRITIC_PROTOCOL
@@ -117,17 +133,7 @@ export function documentArtisticDebt(state: any, lastRecord?: any): string[] {
     reasons.push('primitive_form_requires_reconstruction');
   if (state?.construction_policy === 'enforced') {
     const completion = state.painting_completion;
-    const briefHash =
-      typeof state.original_brief === 'string'
-        ? createHash('sha256').update(state.original_brief).digest('hex')
-        : undefined;
-    if (
-      !completion ||
-      completion.scope !== 'whole-brief' ||
-      !state.current_frame?.sha256 ||
-      completion.frame_sha256 !== state.current_frame.sha256 ||
-      completion.brief_sha256 !== briefHash
-    )
+    if (!paintingCompletionMatchesFrame(completion, state))
       reasons.push('whole_brief_review_required');
     else if (COMPLETION_CRITERIA.some((key) => completion.criteria?.[key] !== 'pass'))
       reasons.push('whole_brief_criteria_unmet');
@@ -190,13 +196,11 @@ export function wholeBriefCompletionContract(state: any, guardAction: string) {
   if (!frameSha) reasons.push('current_frame_missing');
   if (frameSha && state?.current_frame?.accepted !== true)
     reasons.push('current_frame_not_accepted');
-  if (briefSha && frameSha && (!review || review.scope !== 'whole-brief'
-    || review.frame_sha256 !== frameSha || review.brief_sha256 !== briefSha))
+  if (briefSha && frameSha && !paintingCompletionMatchesFrame(review, state))
     reasons.push('whole_brief_review_required');
   else if (review && COMPLETION_CRITERIA.some(key => review.criteria?.[key] !== 'pass'))
     reasons.push('whole_brief_criteria_unmet');
-  if (review && frameSha && briefSha && review.frame_sha256 === frameSha
-    && review.brief_sha256 === briefSha
+  if (paintingCompletionMatchesFrame(review, state)
     && COMPLETION_CRITERIA.every(key => review.criteria?.[key] === 'pass')
     && !currentFrameCriticApproval(state)) reasons.push('whole_brief_critic_review_required');
 
@@ -204,11 +208,17 @@ export function wholeBriefCompletionContract(state: any, guardAction: string) {
   const guardPending = guardAction !== 'ready'
     && !(/^Art Director directive .+ completed; issue the next directive or end the painting stage$/.test(guardAction));
   if (guardPending) uniqueReasons.push('guard_action_pending');
-  if (state?.document_instance?.identity_pending) uniqueReasons.push('document_identity_unverified');
-  const blocked = state?.document_instance?.identity_pending === true
+  const identityPending = Boolean(state?.document_instance?.identity_pending);
+  if (identityPending) uniqueReasons.push('document_identity_unverified');
+  const blocked = identityPending
     || /\b(reconcile|uncertain|rollback|poll|recovery|identity|not-executed)\b/i.test(guardAction);
   const allowed = uniqueReasons.length === 0;
-  const nextAction = guardPending ? guardAction
+  // An already dispatched uncertain operation or active job must be
+  // reconciled/polled before any further native operation or identity adoption.
+  const pendingExecution = /\b(poll|reconcile uncertain)\b/i.test(guardAction);
+  const nextAction = pendingExecution ? guardAction : identityPending
+    ? 'Preserve the existing work and reconcile document identity through photoshop_guard_resume after explicit user confirmation; no painting or replay while identity is unverified.'
+    : guardPending ? guardAction
     : uniqueReasons.includes('art_run_missing') || uniqueReasons.includes('original_brief_missing')
       ? 'Bind the existing document art run and unchanged original user brief with photoshop_guard_set_art_run; no Photoshop pixel mutation is needed.'
       : artisticContinuation(state)

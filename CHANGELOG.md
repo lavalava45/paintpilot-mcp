@@ -1,5 +1,820 @@
 # Changelog
 
+- 2026-12-04 — **Simple artistic method transfer: edge preservation, optional
+  form analysis, and smooth color fields.** Qualified existing consolidation
+  with a Simple adjacent-edge/bounds/owner/order regression; no duplicate
+  compiler fix. The ordinary inline/explicit review offers optional exact-frame
+  low-frequency grayscale analysis when texture obscures major-form judgment;
+  compact responses retain it, and color-sufficient or deliberately flat work
+  needs no analysis. The existing continuous-color-field method recommends
+  native gradients only for brief-intended smooth fields, with visible handwork
+  and complex-form exceptions. No new schema, automatic analysis, admission
+  gate or execution route. Four owning suites: 109/109; TypeScript PASS;
+  lint 0 errors / 209 existing warnings. Local build `bfc3ac5bc5a2`;
+  activation pending. No Photoshop mutation or new live artistic claim.
+
+- 2026-12-04 — **No-progress recovery, stage 1 (locally built, activation pending).**
+  Compare authored intent and rejection-specific facts across request keys,
+  scoped to the verified document incarnation, problem, owner, action and task.
+  Stop unchanged technical retries, including A-B-A; allow causal corrections
+  through normal validation. Keep original bound actions and run one unmerged
+  preflight when an edge rejection is attributable to consolidation. A failed
+  second preflight is terminal, with the remaining diagnostics. Preserve
+  explicit owner and protection constraints; do not substitute the active layer.
+  A complete matching live inventory is required to claim target absence.
+  Retain exact native non-execution in both synchronous and asynchronous paths;
+  use actual stroke budget and preserve precise rejection reasons. Recovery
+  reads native receipts and state/preview without replay; first-chunk receipts
+  do not prove an entire multi-chunk pass. Full acceptance before the final
+  review fixes: 228 files / 2662 tests; final owning suites 260/260, TypeScript
+  PASS. Local build `dc4539428f54`. No live mutation, restart, publication to a
+  remote or installation. E.8f remains open for applicable deployment and
+  remaining native-selection verification. Logs and starting source snapshot:
+  `_local-backups/no-progress-stage1-20261204-193951/`.
+
+- 2026-12-04 — **Brush probe final audit (live qualification blocked).**
+  Repeated full acceptance on the final source: 227 files / 2654 tests,
+  131 contract-preservation tests, TypeScript PASS, lint 0 errors / 209
+  warnings, public-contract self-test PASS (39 tools, 16 guarded, 77 paths).
+  Rebuilt `3899de22bbbd`; output integrity true, source unchanged. All 89
+  starting modified/untracked file hashes matched before this documentation
+  entry; verified backup of 1061 dist files and test logs under
+  `_local-backups/brush-probe-stage4-20261204`. Live MCP still runs
+  `72f11d67f0ae` with the older UXP. Document 1016 remains open with pending
+  report, acknowledgement and visual verdict for `milya-head-pencil-10`.
+  Public reconcile of the original colon ID still returns the old validator
+  rejection. The historical admission is unchanged; native receipt absent.
+  No restart, document mutation, forced recovery, or native mark test performed.
+  Native pixel change, exact preset identity, binary restoration and repeat
+  execution remain unqualified until an authorized activation and safe
+  resolution of the historical admission.
+
+- 2026-12-04 — **Brush probe stage 2 audit and regression repair (built,
+  activation pending).** Two read-only reviewers found ownership gaps across
+  modal phases and asymmetric native receipt validation. Capture disposable
+  document identity inside creation, pin its instance at native boundaries,
+  bind both strict and footprint probes to the actual selected configuration,
+  check modal cancellation before marks/History finalization, and verify
+  restoration together under owned modal scope. Foreground snapshot now
+  precedes dab History suspension. Successful receipts require matching
+  operation/preset/mode/occurrence and restoration; contradictory not-claimed
+  records cannot authorize dispatch. Validate journal identity on write and
+  read, fence other probes for both strict and footprint unresolved admissions,
+  and report missing preview separately from restoration proof. Preserve
+  ordinary operation IDs and the original colon-form command ID. Regression
+  fixtures now actually discard modal/add callback return values and cover
+  delayed modal release, cancellation, lost completion, strict configuration
+  drift and cross-operation evidence rejection. Full acceptance passed
+  227 files / 2652 tests before the last review fixes; final seven owning
+  suites passed 218/218 after those fixes. TypeScript PASS, lint 0 errors /
+  209 warnings, public-contract audit PASS (39 tools, 16 guarded, 77 paths,
+  unchanged schema fingerprint). Build `3899de22bbbd` published.
+  The historical Watercolor Brush on Dry admission remains admitted with
+  missing native receipt and baseline; no replay, live probe or activation.
+
+- 2026-12-04 — **Brush probe modal, binary descriptor and reconcile repair
+  (built, activation pending).** The Watercolor Brush on Dry footprint trace
+  reported a modal conflict, then a ByteArray restoration failure. Owned modal
+  reads now omit the outside-modal fail option; native binary buffers/views
+  are encoded losslessly as ActionJSON raw-data envelopes before comparison or
+  setter replay. Restore foreground before final options and verify both.
+  Preserve modal callback results only after successful scope completion.
+  Failed marks with verified disposal/restoration remain failed, but can
+  terminalize without replay or profile eligibility. The original colon-form
+  stable ID is routed through public reconcile to the hashed probe journal;
+  ordinary operation ID validation is unchanged. Retain unresolved native
+  receipts across TTL/restart; scoped probe receipt bound is 8 MiB (ordinary
+  receipts remain 256 KiB). Full acceptance passed 227 files / 2648 tests;
+  final targeted regressions passed 97/97, including a larger binary receipt.
+  TypeScript PASS; lint 0 errors / 209 warnings; public-contract audit PASS
+  (39 tools, 16 guarded, 77 paths; unchanged schema fingerprint).
+  Build `d0d595ba0980` published. Source/dist backup:
+  `_local-backups/brush-probe-repair-20261204-185152`.
+  Actual prior admission
+  `brush-probe-operation:96b90437f49aa8ad53ec50ded48648eea1d03dedb464826c3662b663dc204f61`
+  still exists; its native receipt and original binary baseline are absent.
+  Historical ping establishes closed probe sheet, not restored brush state.
+  Do not fabricate either or clear that admission. Live document 1016 remains
+  open; no activation, native probe, document mutation or restart performed.
+
+- 2026-12-04 — **Durable footprint search and actual target-pixel transaction proof
+  (built, activation pending).** Search admission counts persisted candidates
+  even without an artistic classification, normalizes intent, enforces five
+  distinct candidates per current inventory/revision/intent, and stops admission
+  when a suitable current reviewed profile exists. Legacy completed receipts
+  without per-batch evidence are ineligible, never re-executed. Ordinary UXP
+  stroke/dab History batches compare native-resolution target RGBA before and
+  after the marks (including opaque RGB), reject unavailable readback, roll back
+  no-effect batches, and avoid a second finalization if commit acknowledgement
+  is lost. Current pixel proof is bounded to 16,777,216 canvas pixels and
+  explicitly verified 8-bit readback; wider native component evidence is not
+  qualified. Public success requires positive matching evidence for each batch.
+  Independent read-only review found stale replay eligibility and missing buffer
+  depth/type checks; both corrected and covered. Exact preset identity and
+  exclusive-pack authority unchanged. Full Vitest 227/227 files, 2603/2603
+  tests; TypeScript PASS, lint 0 errors / 208 warnings; public-contract self-test
+  (39 tools, 16 guarded, 77 paths) and contract-preservation PASS after build.
+  Previous dist and UXP backed up at
+  `_local-backups/deployment-20261204-footprint-proof-155355` (1061 dist files).
+  Standard build published `72f11d67f0ae`, output integrity true; health reports
+  `deployment_mcp_restart_required` (loaded `245a1529c88f`) and
+  `deployment_uxp_reload_required`. Public ping had recovered; the current chat
+  still exposes the old Plugins schema. COS source refresh reader/transport
+  fixes passed 289 targeted tests and TypeScript, but are not activated.
+  No native footprint or painting mutation performed; current constraints
+  prohibit UI focus/mouse and whole COS restart. E.26 and broader throughput
+  goals remain open; the retained Lusha trace confirms two preparation failures
+  caused by unverified native preset identity, not a successful watercolor pass.
+
+- 2026-12-04 — **Artistic-footprint brush selection (built; live activation blocked).**
+  Owner authorized a distinct evidence route for artistic selection where native
+  preset identity is unavailable. Added bounded candidate planning (maximum five),
+  durable reviewed footprint observations and reuse, empty-workspace probe with
+  raw native configuration/color restoration, and bound ordinary strokes/dabs
+  with live configuration verification. No identity claim is made by footprint
+  evidence; exact-preset/exclusive-pack gates and unresolved-operation no-replay
+  remain strict. Native probe/admission, catalog drift, evidence binding and
+  configuration mismatch have automated regression coverage. TypeScript PASS,
+  227/227 Vitest files, 2599/2599 tests, lint 0 errors / 208 warnings; public
+  contract self-test and contract-preservation checker PASS. Backup of previous
+  dist and working UXP sources: `_local-backups/deployment-20261204-144818-brush-footprints`.
+  Standard build published `4f1ea0273611`; output integrity true. UXP Developer
+  Tool Reload invoked and Loaded observed, but COS public ping reports
+  `PLUGIN_UNAVAILABLE` before dispatch. Deployment health reports running_mcp
+  null and UXP disconnected; exact running fingerprints not confirmed. COS
+  window is excluded from Desktop enumeration and normal activation attempts
+  failed to obtain foreground; no blind click or whole-app restart performed.
+  Pending: restart only the PaintPilot plugin, verify health current, then live
+  footprint/pixel/restoration and cache acceptance. No live probe dispatched.
+
+- 2026-12-04 — **Local activation: completed runtime audit, stages 1–4.**
+  Operator authorized activation. Verified backup of the previous dist
+  (1057 files), UXP (14 files), changelog and roadmap at
+  `_local-backups/deployment-20261204-runtime-audit-141011`.
+  Standard build:server reproduced the tested candidate `95ce3c4d036d`;
+  full Vitest acceptance remains 2595/2595. Restarted only PaintPilot MCP
+  via CoS (PID 12392 -> 14476). Deployment health current, output integrity
+  true, issues=[]; UXP fingerprint unchanged, no reload. Public ping ready.
+  Document 935 retained the same instance witness and current frame SHA
+  acf9c4acd947a91035a95582f3dd3f9db90a9fc226d93d3bd2786b444cf4600b.
+  No active job, uncertainty, identity blocker or visual barrier before
+  or after restart. Existing artistic stall/unfinished brief preserved.
+  No native mutation or pixel-quality acceptance performed.
+
+- 2026-12-04 — **Runtime audit: seven recovery and status defects corrected (source-only).**
+  Audit against the existing dirty tree at HEAD `3566d62`; preserved all
+  prior diff sections outside the audited files. Fresh validated native
+  document inventory is now mandatory before absence-based abandonment;
+  reject ambiguous/failed inventory and changed lifecycle, incarnation,
+  rollback, barrier or operation candidates. Project resume releases the
+  actual execution lease even if controller acquisition/release fails.
+  Failed internal recovery reads are reported/acknowledged as failed
+  diagnostics, never evidence of execution; retries retain the original
+  uncertainty and barrier. Automatic PSD saves use the normal verified
+  project checkpoint manifest; distinguish saved PSD from project recovery
+  readiness and fail closed on bad manifests, pixels or document identity.
+  Interrupted restore-state commits can retry without another native open.
+  Job polls separate worker/process history from current operation outcome,
+  verify the reserved operation identity and preserve existing terminal
+  polling states; `operation_state` distinguishes partial, abandoned and
+  not-executed. Document-scoped status now binds readiness and layer targets
+  to the requested document rather than borrowing another tab's readiness.
+  Validation: five focused suites 72/72, including real filesystem leases,
+  repeated recovery, fresh-list races, automatic checkpoint/reopen/owner
+  recovery in both profiles, corrupt/missing manifests and scoped status.
+  Full Vitest rerun: 224/227 files, 2573 passed, three failures reproduced
+  against the pre-audit source copies (canvas owner state-space, contradictory
+  Critic cache review, recovery-state-machine nonvisual closure expectation).
+  Two additional fresh-list tests passed in the final focused run. The
+  newly introduced polling vocabulary compatibility regression was fixed.
+  Acceptance matrix and contract-preservation static checks passed; isolated
+  TypeScript compilation emitted 1060 files, lint 0 errors / 208 warnings.
+  Public-contract self-test could not connect to its local test MCP subprocess
+  (connection closed); no live MCP/Photoshop activation or native pixel test.
+  No P0 confirmed. Actual runtime and deployed dist/UXP were not replaced;
+  compiled candidate retained under `_local-backups/runtime-audit-20261204-132007/compiled-final`.
+
+- 2026-12-04 — **Runtime audit stage 2: concurrency and recovery retry verification.**
+  Initial three focused suites 88/88. Two additional regressions reproduced
+  failed internal state/preview reads carrying foreign preview metadata:
+  SessionStore attempted to bind the invalid preview before recording failure,
+  leaving a started diagnostic that blocked retry. Recovery now retains failed
+  native text as diagnostics only, without passing its preview to archival.
+  Applies to internal recovery state, preview and closed-document list reads.
+  Tests verify original uncertain records/barriers survive and fresh capture
+  succeeds. Real filesystem contention and controller release exceptions
+  verified for project resume, identity resume and evidence capture; foreign
+  locks remain untouched and the execution lease can be independently reacquired.
+  Confirmed eventual abandonment on the same workflow after failed inventory,
+  fresh open inventory and finally fresh empty inventory. Final focused suites
+  97/97; TypeScript noEmit and diff check passed. Source-only; no deployment,
+  native Photoshop mutation or live acceptance.
+
+- 2026-12-04 — **Runtime audit stage 3: verified checkpoint, job and status contracts.**
+  Initial five owning suites 160/160. Extended the real runtime visual cycle
+  with due checkpoint debt, automatic native-save dispatch before the next
+  visual handler, actual manifest creation, witnessed document closure, and
+  reopening the same checkpoint with verified owners in both painting profiles.
+  Native save error, missing output and empty output block the next mutation;
+  missing/corrupt manifests, mismatched pixels and manifest commit failures
+  retain the distinction between verified PSD bytes and Guard recovery readiness.
+  Ordinary save/open and interrupted restore-state commit retry remain covered.
+  Reproduced two additional defects: a stale successful worker result could
+  override a currently uncertain durable operation, and cached registration
+  could report a different active tab as ready despite a fresh state read.
+  Poll now uses the matching durable unresolved operation; paint readiness
+  obtains the live active document through state readback instead of the
+  cached registration. Public job polling and scoped/global status tests
+  preserve current execution, process history, operation identity, profile
+  and the actual next action. Final six suites 181/181; TypeScript noEmit and
+  diff check PASS. All host receipts were simulated; no actual Photoshop
+  PSD open, live pixel acceptance, build replacement or restart.
+
+- 2026-12-04 — **Runtime audit stage 4: full regression and isolated candidate.**
+  Reproduced a late restore-state failure after current_frame was committed
+  but the final visual-barrier write failed. Resume now retries blocked
+  checkpoint restoration even when the frame and restore reference exist.
+  Regression verifies renewed manifest/frame/owner recovery, restored review
+  barrier and exactly one native open. Three pre-audit failures were resolved
+  by aligning tests with the existing contracts, not weakening production:
+  unique atomic create-layer target injection (foreign, mixed and missing
+  producer still rejected), nonvisual technical closure without an observation,
+  and actual exact-frame delivery before retained Critic review.
+  Full Vitest: 227/227 files, 2595/2595 tests, zero failures/skips reported.
+  TypeScript noEmit PASS; ESLint zero errors / 208 warnings. Acceptance
+  matrix and contract-preservation checker PASS. Public-contract schema
+  self-test in isolated MCP process PASS (39 tools, 16 guarded, 77 checked
+  model paths, 28 replay violations, negative controls PASS).
+  Standard fingerprinted build in separate checkout
+  `_local-backups/runtime-audit-stage4-build-20261204-135934`:
+  `95ce3c4d036d4188cfd95c89026b4e544cd98271302374e9fc6fcb32967df28a`,
+  1060 output files; all source-manifest and output hashes verified.
+  Pre-audit dirty diff sections outside the targeted files unchanged;
+  seven original untracked files also match retained baseline copies.
+  No P0 confirmed, no live Photoshop acceptance or deployment.
+  Working build remains `5e4204c1c75f`; original deployment manifest
+  SHA-256 unchanged. Both painting profiles retain existing Guard gates.
+
+- 2026-12-04 — **Local activation: tapered brush recovery and accumulated SessionStore/blur fixes.**
+  Operator authorized build and activation. SHA-256 verified backup of
+  previous dist (1,053 files), UXP (14 files) and changelog at
+  `_local-backups/deployment-20261204-1310-taper`.
+  `npm run build:server` PASS; build
+  `5e4204c1c75f4a0fa484a1091d6b88565f11d5e7a66756a664d1a28bdf97ed8b`.
+  Restarted only PaintPilot MCP through its CoS menu (PID 8716 -> 12392).
+  Loaded UXP fingerprint unchanged; no Photoshop or UXP restart.
+  Deployment health current, output integrity true, issues=[]; ping ready.
+  Document 611 retained its exact incarnation and last accepted frame SHA,
+  with no uncertain operations, active job, pending closure or visual barrier.
+  On the activated runtime, read-only public lint of the three original
+  historical rejected next_pass payloads returned ok=true, zero violations,
+  execution=not-executed, visual_mutation_started=false:
+  lusha-v4-tapered-fur-brush (bounded first three original tapered strokes),
+  lusha-v3-face-brush and lusha-v4-head-smart-filter. No artwork mutation,
+  historical replay or native pixel acceptance.
+
+- 2026-12-04 — **Unblock distinct tapered brush techniques and bounded stroke continuation (source).**
+  Reproduced the live rejected `lusha-v4-tapered-fur-brush` request from
+  CoS session `2026-12-04-928e6272`, events.jsonl line 116: four authored
+  strokes with size [5,1], opacity [72,28] and 10 segments each expanded
+  to 40 render segments / 10 AUTO batches, and the same pass was rejected
+  because failed dabs had exhausted the entire paint method class.
+  Exhaustion now distinguishes actual dabs, constant-width and variable-width
+  native brush strokes and stamp instances using retained executed steps;
+  absent historical evidence cannot authorize a new technique. A genuinely
+  unused brush mechanism may pass ordinary preflight; recolor, numeric
+  variants or a repeat of an exhausted mechanism do not qualify.
+  The same failed dabs had also blocked the soft facial stroke pass. Recovery
+  alternatives now describe ordinary blur as camera-free, consistently with
+  the previous fix, while retaining camera-dependent effect checks.
+  A bounded AUTO stroke overflow can split one leading exact set_brush
+  preparation plus explicit BRUSH marks on the existing owner. Copy only that
+  preparation to the deferred suffix, preserve all original stroke dynamics
+  and order, never repeat selection/preset/layer creation, and require the
+  normal separate review before continuation. No increased batch limit,
+  SINGLE_HISTORY bypass or replay of uncertain work.
+  Verification: six owning suites 149 passed / one test fixture missing an
+  available alternative; after registering the missing fixture tool its
+  targeted rerun passed. Three public compact regression scenarios passed,
+  including the adapted four-taper request with failed-dab history and
+  preserved deferred suffix. TypeScript noEmit and diff check passed.
+  These are offline admission/dispatch-contract regressions, not native
+  Photoshop pixel acceptance.
+
+- 2026-12-04 — **Ordinary blur no longer requires a camera model (source-only).**
+  Reproduced the contradiction between optional imaging metadata in compact
+  compilation and mandatory camera admission in SessionStore. Gaussian, Motion
+  and Smart Blur on ordinary existing owners, including prepared Gaussian
+  passes, no longer require camera/imaging metadata. Explicit imaging claims,
+  camera-bound owners and camera-post owners retain camera validation; explicit
+  blur imaging evidence without a camera is not silently discarded. Existing
+  target, ownership, protection, Smart Filter and review checks remain.
+  Also fixed a reproduced missing physical-stack receipt dereference in the
+  nontrivial profile: the existing artistic advisory remains without crashing.
+  Guarded-blur and compiler-audit suites: 65/65 PASS. No live Photoshop mutation,
+  build or deployment performed.
+
+- 2026-12-04 — **SessionStore audit: document identity, terminal recovery and review delivery (source-only).**
+  Reproduced all six confirmed audit defects with nine fail-first scenarios
+  against the actual SessionStore; also verified and addressed the additional
+  same-ID recovery-preview identity risk.
+  - Close notifications use the confirmed host witness after reconnect.
+    Missing witnesses require fresh document-absence evidence; the fallback
+    rechecks incarnation and lifecycle after the asynchronous inventory read.
+  - Historical absence can resolve an old operation but cannot stop a newer
+    incarnation, remove its barrier or clear its rollback obligations.
+    Close-only admission shares the current-incarnation membership rule.
+  - Late native completion/failure is retained as diagnostic evidence without
+    overwriting abandonment or restarting preview/reconciliation obligations.
+    Async polling respects durable abandonment over an older job result.
+  - Missing visual-delivery receipts are delivery debt, including required
+    fresh comparable BEFORE and AFTER/crop roles. Redelivery uses existing
+    artifacts, not mutation replay. Updated unrelated closure fixtures to
+    deliver review images through the actual public review tool.
+  - Confirmed nonvisual reconciliation preserves the original receipt and error
+    history, binds its completed classification to the exact receipt token,
+    and permits normal technical report/ack closure without visual observation.
+  - Recovery capture verifies the document witness before and after preview,
+    binds the exact state/preview pair and SHA to the interrupted operation,
+    and rejects a different incarnation or unbound evidence without releasing
+    the original visual barrier. Previously unbound recovery evidence for a
+    known-witness document must be recaptured through the public recovery tool.
+  Verification: 387/387 tests passed in ten suites before the final async-poll
+  refinement and four additional regressions; final targeted three-suite run
+  174/174 PASS. Compact-contract regressions: 114 passed in the expanded run;
+  the two 5-second timeouts passed in a targeted rerun with a 30-second timeout.
+  TypeScript noEmit PASS. Coverage is split across these runs, not a full
+  repository acceptance run. No Photoshop changes, native pixel acceptance,
+  server build or restart performed.
+
+- 2026-12-04 — **Compiler audit fixes activated in the local PaintPilot runtime.**
+  Operator authorized an idle-boundary build and restart. Preserved the old
+  dist (1,053 files), UXP (14 files), controller (9,198 files), retained native
+  receipt, changelog and roadmap with verified SHA-256 copies in
+  `_local-backups/deployment-20261204-1201-audit`. The interrupted nonvisual
+  `lusha-v2-clear-selection` operation was reconciled through public Guard as
+  partial, not completed or proven not-executed: the original host Stop refusal
+  did not meet durable non-dispatch proof, and fresh same-document state still
+  showed selection with exact unchanged prior-frame SHA. No mutation replay;
+  remaining report/acknowledgement and artistic obligations are retained.
+  `npm run build:server` PASS: build
+  `5b38d91cf6e32cf7680d4948d44a0484a53184ffe23ca6c52f403c7bb883a52e`.
+  Restarted only PaintPilot MCP via its CoS plugin menu (PID 19176 -> 8716).
+  UXP bundle fingerprint unchanged, so no UXP reload or Photoshop restart.
+  `npm run deployment:health` PASS/current, source/build/running MCP/loaded UXP
+  match, issues=[]; public ping ready and the same document 611 incarnation,
+  nine layers and selection remain present. No real-pixel acceptance claimed.
+
+- 2026-12-04 — **Compiler audit: seven independently reproduced contract defects fixed (source-only).**
+  The supplied audit was reproduced against the current dirty working tree
+  using actual registered tool schemas, synthetic Guard context and disabled
+  native handlers. A fail-first run of 15 cases produced 14 expected failures
+  and one passing control; the initially incomplete test owner fixture was
+  corrected before that run. All six confirmed findings and the additional
+  attention-binding hypothesis were reproduced.
+  - Direct Gaussian/Smart/Motion Blur now checks the exact numeric layer
+    against validated protected-layer IDs and the explicit REPLACE/ERASE
+    exception contract, before both normal and painterly-softening returns.
+    The shared protection parser/target rule also applies to the independent
+    VisualMicroPlan executor; prepared Gaussian filters now participate in
+    its static and resolved-target protection checks.
+  - Explicitly excluded direct method IDs are rejected before palette advice
+    or early return; an explicit excluded preferred method for a painting
+    executor is also rejected. Ordinary catalog incompatibility remains
+    advisory and authored native actions are not substituted.
+  - Simple canvas-layer separation uses the canonical rollback resolver:
+    authored low/moderate/high values survive, moderate is only a missing-value
+    fallback, and genuinely conflicting authored assessments remain errors.
+  - Derived gradient construction roles no longer overwrite authored visual
+    intent. Internal before/after preview IDs are allocated around occupied
+    action IDs, preserving authored IDs, references and review requirements.
+  - Compact observation conversion carries distribution_intent to the same
+    closure boundary as expanded observations.
+  - An older attention binding may reuse a non-stale saved dependency result
+    only when owner, zone, binding revision and current hierarchy revision
+    match; unrelated current bindings no longer certify stale requests.
+    A historically unchanged exact zone remains admissible.
+  Verification: 20/20 dedicated compiler audit regressions PASS (including
+  both profiles, protected-target positive/negative controls, explicit
+  exceptions, local glow, independent prepared-filter refusal before any
+  handler dispatch, both preview-name collisions, exact step references and
+  historical attention dependency controls); first targeted six-suite run
+  101/101 PASS (18 audit cases at that point); expanded ten-suite compiler,
+  microplan, Guard, SessionStore, Director, repair, layer-contract and Stop
+  regression run 519/519 PASS. TypeScript noEmit PASS; scoped diff check PASS.
+  Used the installed Vitest entrypoint directly because the local npx shim
+  resolved a missing parent .pnpm path. No dependency changes, build,
+  dist replacement, Photoshop mutations, plugin reload or live artistic
+  acceptance. These source fixes await the next authorized deployment.
+
+- 2026-12-04 — **Operator-authorized legacy brush-probe migration reconciled.**
+  Inspected 1,012 retained COS session event files and seven current/archived
+  native receipt directories. Recovered 17 historical public probe calls:
+  six rejected before native dispatch, four explicit failures before dabs or
+  strokes (two original v1 command IDs), and seven successful historical
+  returns (six original v2 command IDs). Recomputed command IDs against the
+  historical contracts, verified all six preview SHA-256 digests against
+  current and backed-up files, and matched the retained Chalk 36 pixels
+  receipt to its original completed-state tool result. The old failure path
+  may have created a disposable document/layer and changed the global brush;
+  the current zero-document safe boundary establishes no residual document,
+  not historical restoration of brush state. No expired raw native receipt
+  was reconstructed; all old profiles remain ineligible for new preflight.
+  Preserved exact retained probe events and reconciliation evidence under
+  `.photoshop-runtime/brush-packs/migration-audit-20261204` (audit SHA-256
+  `7ed7bcb3d253a11b75284573a9f8b489e31876c2a4d8e18e35b4f7cf0dcdc2a2`).
+  Created operator-owned `probe-migration.v1.json` in the existing record
+  directory, disposition `legacy-reconciled`; both compiled migration and
+  native-receipt checks passed. The live public request for the uniquely
+  listed Watercolor Small Round Tip advanced past migration admission and
+  correctly refused before durable admission or dispatch because the current
+  preset identity is unavailable (`brush_probe_baseline_unverified`). No new
+  probe-operation journal or native probe receipt appeared. The unrelated
+  claimed legacy preset-selection receipt was preserved unchanged. Migration
+  admission is complete; live native identity, pixel-effect, restoration and
+  profile acceptance remain open. No source code or Photoshop artwork changed.
+
+- 2026-12-04 — **Authorized interim deployment of accumulated roadmap fixes.**
+  Verified a safe idle Photoshop boundary (zero open documents and no active
+  execution/controller lock). Preserved the previous build, UXP sources, brush
+  records, native receipts and roadmap/changelog in
+  `_local-backups/deployment-20261204-101522` (1,080 files, SHA-256 verified).
+  `npm run build:server` succeeded; build ID
+  `eab649cf495e10886c62afd3c04fc5b851d499167e6f3d8b0605becddd8fcb1d`.
+  Restarted only Photoshop MCP - Digital Painting through the COS plugin menu,
+  then reloaded Photoshop MCP UXP Bridge through UXP Developer Tool. Live
+  `npm run deployment:health` exited 0 with status `current`, verified output
+  integrity, matching source/build/running MCP/loaded UXP identities and no
+  issues. Subsequent public ping confirmed ready, non-degraded UXP connection
+  and zero documents. No Photoshop document was mutated. Legacy brush-probe
+  migration remains fenced: no migration attestation was created and retained
+  journals were not cleared. This is deployment verification, not live artistic
+  or Stop acceptance; pending roadmap macro-tasks remain open.
+
+- 2026-12-04 — **P0 Stop: automatic checkpoint inherits its parent pass's
+  cancellation (source-only).** Reproduced a stopped, durably reserved visual
+  pass with eight points of checkpoint debt that still dispatched and verified
+  an internal PSD save under a distinct checkpoint operation ID. Preserve the
+  checkpoint's own stable command and journal identity, but check the parent
+  Stop before creating the checkpoint and again after host preflight and at
+  physical command admission/claim. The stopped parent cannot authorize the
+  generated save; existing checkpoint debt remains, and an already dispatched
+  or uncertain operation still requires ordinary reconciliation, not replay.
+  New regression: before the fix the stopped-pass test failed because the save
+  completed; after the fix it performs zero saves and creates no checkpoint
+  operation. Two additional regressions cover Stop during host preflight and
+  at the physical admission callback while retaining the checkpoint identity.
+  Initial cross-workstream offline integration: 309/309 tests across 12 files;
+  after the fix: 167/167 Guard, Stop and bridge tests across three files.
+  These batches overlap; TypeScript no-emit and UXP JavaScript syntax passed.
+  Live deployment health is action_required (outdated compiled server and
+  changed/unreloaded UXP source); Photoshop ping reported zero open documents.
+  No build, restart, live mutation, or artistic/Stop acceptance is claimed.
+  P0 live acceptance and the remaining release Stop requirements stay open.
+
+- 2026-12-04 — **Brush identity conflict detection, style-aware compiler
+  selection and durable artistic completion/correction (source-only).**
+  Repeated the exact-capacity bridge regressions, including protected legacy
+  receipts and ordinary/mixed saturation. Always obtain the independent
+  post-modal brush readback even when the first modal snapshot or notification
+  names a preset; conflicting identities remain unverified. Report the latest
+  observed settings/tip, without a second selection. Carry the retained style
+  contract and pass domains through direct and bundled artistic method
+  compilation, including the bundled method class; preserve explicit artist
+  actions and compatible-only recommendations. Bind whole-brief completion to
+  the document incarnation as well as the original brief and exact reviewed
+  frame; require reevaluation of unbound legacy assessments without painting
+  again. Include actual preset/mark parameters in material/light correction
+  strategy identity, without relaxing structural correction. Rebind an older
+  no-gain digest only from the matching last completed operation, retaining
+  its proven attempt rather than attributing earlier attempts to the same
+  brush. Missing source evidence stays unchanged; partial preparation failures
+  do not count as artistic attempts.
+  Offline validation: initial bridge/method/compiler/recovery 236/236;
+  targeted method routes 16/16; completion/Critic/Undo 72/72;
+  correction/production recovery/Critic 69/69; final brush/probe/correction
+  105/105; integrated compiler, Guard, session-store and response-budget
+  458/458. These overlapping suites are not additive unique test counts.
+  TypeScript no-emit and UXP JavaScript syntax passed. An existing test mock
+  was adjusted to distinguish the new independent read from repeated brush
+  selection; the final brush regressions passed.
+  Live read-only recheck: document 62 verified, no active jobs, pending
+  report/ack/verdict or uncertain operation. The retained frame is
+  `cat-reference-flank-contamination-rollback-20261203-20`, with an unmet
+  technique foundation and two later watercolor selections still reporting
+  `brush_setter_unverified` with no effective preset identity. The owning
+  run progressed since the previous maintenance check; no authorized pause
+  is established. The retained checkpoint `cat-watercolor-work.psd`
+  has SHA-256
+  `239d7f3c47adab4fdb2090d4fa7f808f8ea415bd9d9775a8b4528716c210d550`.
+  Deployed build/UXP differ from source. No build, restart, native mutation,
+  probe replay or Chalk migration attestation; native acceptance remains open.
+
+- 2026-12-03 — **Receipt capacity reservation and compatible method selection
+  (source-only).** Reserve one slot before admitting a new UXP command at the
+  exact 512-receipt limit, after existing-identity and dispatch-gate checks.
+  Evict only prunable terminal entries; unresolved legacy entries remain
+  protected under TTL, capacity pressure and restart. Existing-command recovery
+  does not reserve capacity. Regression scenarios complete poll/claim/result at
+  capacity with ordinary and mixed journals, retain the protected receipt's
+  original bytes after restart, and refuse protected-only saturation at
+  512/513 entries. Use isolated OS-selected test ports and bounded HTTP requests.
+  Correct automatic painting-method selection to enforce the same declared
+  visual-intent/impact compatibility as explicit selection and fallbacks:
+  exhausted mass/directional-mass methods must not silently become hard lines.
+  If no compatible method exists, preserve the limitation and artistic debt.
+  Offline validation: bridge 53/53, focused capacity rerun 2/2,
+  method/compiler/preflight/correction/first-pass recovery 169/169; separate
+  host Stop, PaintPilot Stop, form, next-pass and painter-recovery suites
+  79/79. TypeScript no-emit and bilingual docs passed.
+  **Stop documentation:** installer and preview.2 release notes distinguish
+  stock-host chat Stop, delivered request cancellation, one Guard operation's
+  Stop and the owning artist's maintenance pause. No implication of live
+  stock-host acceptance. The cat's retained missing geometry binding and
+  unknown dependency are genuine input obligations; the historical missing
+  correction path is covered by the current typed recovery regressions.
+  Guard recheck: document 62 verified, no active jobs, pending review/acks or
+  uncertain operations, but the owning Art Run remains unfinished and its
+  pause is not confirmed. Source/build/loaded companion hashes differ.
+  No build, restart, live probe, document mutation or migration attestation.
+  Native A–E, E.26 live acceptance and deployment remain in Roadmap.
+
+- 2026-12-03 — **Migration-fence retention, wait-only recovery and repository
+  audit.** Share the unresolved legacy brush-probe predicate between migration
+  admission and pruning. Retain failed, claimed, queued and unverified-completed
+  legacy receipts across startup, TTL and capacity pressure; safe terminal
+  entries remain eligible for ordinary pruning. Exhaustion fails closed.
+  Regression tests check original receipt bytes, startup/restart, unrelated
+  calls after TTL, and capacity overflow; actual Guard probe admission remains
+  blocked even with an inconsistent test-only migration attestation. Saturation
+  with 513 unresolved failed receipts preserves every original byte and rejects
+  additional commands at capacity. No native
+  probe or real migration attestation was created. Claimed stable-command
+  recovery now explicitly waits only for the existing command, so a pruned
+  completion cannot trigger another setter dispatch. Corrupt evidence is not
+  classified as pre-dispatch rejection. The separate durable brush operation
+  journal retains unresolved operations; closure snapshot cleanup does not
+  prune native receipt journals. Ordinary terminal native receipts remain a
+  bounded cache, not a permanent execution ledger. Validation: bridge 50/50,
+  brush profiles 13/13, mask/rejection 26/26, image/smart-object 7/7; expanded
+  regression batch including Stop, host authority, brush selection, method
+  palette, correction and commentary contracts: 158/158 across 12 files.
+  TypeScript no-emit passed. Source only; no live deployment.
+  **Completed root scaffolding audit:** retain the active Git, npm, Docker/Glama,
+  lint, TypeScript and Vitest configuration, package/lockfile, Registry metadata,
+  LLM docs, contribution and release policies. Preserve the inherited
+  `.npmignore` defensive filter and attribution. `lhm.plugin.json` (241b6dd)
+  is the published preview.1 marketplace snapshot (39 tools, five prompts),
+  not a reason to declare the preview.2 candidate released; synchronize only
+  with a separately accepted release. **Completed remaining source/provenance
+  audit:** 275 production files, 76,299 lines, 201 exact upstream-overlap lines
+  (0.2634%, threshold 0.5%); zero identical/high-similarity files or same-path
+  >=12/cross-path >=8 line blocks, zero retired pack entries/upstream script
+  dependencies. This is an overlap metric, not authorship certification.
+  Former spike scripts are absent from the tracked tree. Keep all license and
+  third-party notices. Third-party notices, provenance, external intake,
+  product identity and bilingual documentation checks passed. Make the checkout
+  directory explicit in INSTALL.md and docs/development.md clone commands so
+  the following cd is valid regardless of the repository URL basename.
+  **Local residue inventory:** `_local-archives/paintpilot-repository-audit-20261203/`
+  retains the pre-closure roadmap and `ignored-file-manifest.json` with 11
+  exact ignored diagnostic paths, reference checks, SHA-256, sizes and verified
+  archive copies. Originals retained; no deletion approved. Live dist,
+  runtime/brush/operation journals, artist processes, releases, evidence,
+  dependencies, backups and private review material excluded from cleanup.
+  Historical backup junction warnings were observed; no recursive traversal
+  or repair of those archived links was attempted. Root and source audit tasks
+  moved out of Roadmap; residual deletion/publication decisions stay open.
+
+- 2026-12-03 — **Probe restoration, artistic continuation, physical Stop,
+  and historical ref preservation.** Restore foreground independently of
+  preset restoration, report both failures, and never apply raw brush options
+  when preset identity is unavailable or changes before the modal write.
+  Recheck the original document incarnation and read back the actual color.
+  Six added regression cases cover failed/unknown/lost preset identity,
+  failed/ignored color writes and successful brush restoration on color failure.
+  In method selection, filter fallback candidates by the same intent/impact
+  compatibility as the primary method and rank by observed style traits.
+  Treat the durable identity-pending witness as a completion blocker, while
+  retaining the existing poll/reconcile priority. Do not count an accepted
+  incremental improvement as no gain merely because its whole-scene obligation
+  remains unresolved; the structural-defect switch and artistic debt remain.
+  Inherit the PaintPilot operation Stop check at UXP physical dispatch and
+  claim; a stopped queued command gets a terminal not-claimed receipt, while
+  already claimed operations remain subject to reconciliation. A recovered
+  queued receipt cannot be claimed without invocation re-registration.
+  Delivered MCP cancellation is checked again at claim; this is not a claim
+  that stock COS sends cancellation. Read-only operation recovery remains
+  possible after PaintPilot Stop.
+  Offline validation: probe 17/17, brush/method/form/quality 70/70,
+  correction/critic/recovery/form 85/85, bridge/host-Stop 46/46 (overlapping
+  batches); UXP JS syntax and TypeScript no-emit passed. No live deployment.
+  **Legacy Chalk investigation:** recomputed the historical command ID
+  `brush-probe:20850c11201e481f07a5600b25f0a123e8c639ed4ae47f5544f70b2c4cc9d54e`
+  from the old contract (pack, preset Chalk 36 pixels, occurrence 0, bridge
+  revision), matching the retained profile receipt. Current and backup
+  receipt bytes match SHA-256
+  `b455706da404fbfebc0491a183db6eb73e7bb23d905a9f455c7cb9b750389194`;
+  both stored probe JPEGs match
+  `22ccba271b91e1e1118464525bc5a0b0c9b5841b3c459a231802527f5569edb8`.
+  The historical writer required successful native probe and verified preset
+  before creating that receipt. This supports the historical completion of
+  this known probe under the old contract, not current profile eligibility.
+  No matching original native completion receipt survives the searched
+  current/backup journals; the old 15-minute retention can explain absence
+  but cannot prove absence of other uncertain probes. No attestation created.
+  **Git preservation:** archived complete histories of five refs in
+  `_local-archives/paintpilot-history-preservation-20261203/historical-refs.bundle`
+  (36,075,182 bytes, SHA-256
+  `d15069307cc79171f98d1a469f9f9991390abf3d02ab2d793ba452094ed620a4`).
+  Verified all five exact tips by restoration into an isolated empty bare
+  repository and `git fsck --full --no-reflogs --no-dangling` (exit 0).
+  The two local historical branches have 7 and 13 unique commits; the Glama
+  branch has 4 (consolidated functionality retained). The two remote heads
+  have 16 and 1; read-only `git ls-remote` confirmed both archived tips.
+  The locale branch contains translations, the other consolidates README and
+  removes separate documentation. Retain both in the archive; no merge,
+  deletion, tag, push or checkout change. Original roadmap snapshot and
+  inventory accompany the bundle. Remove already recorded closed preview
+  acceptance items from the task queue (see 2026-10-20 entry); the locale
+  stub removal is verified in commit 4ce3f6d and the maintained two-README
+  verifier. This is historical bookkeeping, not new live acceptance.
+  Retained historical acceptance boundaries: 2026-10-17 stock COS disposable
+  create/layer/fill/save/close/reopen verified equal image SHA-256 and layers;
+  frozen-lockfile checkout reproduced compiled entry points despite Windows
+  line-ending-dependent build fingerprints. The 2026-10-20 user acceptance
+  of the layered fairy-tale forest cottage did not include an independent
+  PSD save/reopen or quality audit.
+  **Tracked-file audit:** retain the three stdio host examples (product-
+  identity checks and AGENTS references), three project-owned construction
+  examples (test fixtures/documentation), inherited Prettier configuration
+  (active format scripts), and MCPB metadata/launch/sync/upgrade files
+  (active packaging and upgrade tests). The historical baseline comparison
+  confirms the host examples/manifest/config ancestry; preserve MIT and
+  NOTICE attribution. Replace obsolete analytics, sharing and Mac-only
+  path comments in .env.example with the actual supported Windows discovery
+  and logging environment options. All 20 Task-8a and 10 Task-23 original
+  manifest image entries matched SHA-256 (and recorded sizes where present).
+  Retain both evidence packs for pending human evaluation; hashes do not
+  establish independent human acceptance or public-release suitability.
+  No tracked evidence removed, no generated runtime residue deleted.
+  Document 62 still had active artistic debt; A–E and E.26 live gates,
+  activation, migration and real Stop remain open.
+
+- 2026-12-03 — **Brush probe review fixes, E.26c recovery, and profile-panel
+  source correction.** A failed or unverifiable disposable-document close
+  no longer skips baseline restoration; both document incarnations must match
+  before reselection and unrelated active documents remain untouched. No
+  repeated close, false successful cleanup or certified receipt. Pixel readback
+  now captures the result inside the modal callback, including hosts that
+  discard callback returns. Regression harness checks actual active document,
+  raw brush options and foreground restoration, not only the thrown error.
+  In the retained cat journal, correctable comparison, representation debt,
+  geometry dependency and missing observation/proportion errors had been
+  presented with unaddressable fields as pipeline blockers. Return typed
+  public correction routes (including all independent comparison violations),
+  preserve the artist's verdict authority and existing refusal criteria, and
+  prohibit native dispatch on invalid input. Panel source now distinguishes
+  the configured next-run preference from the witnessed active profile and
+  manual lock; it shows no run or unverified evidence explicitly, invalidates
+  stale/foreign document identity and refreshes on the existing poll cadence
+  even for same-document run changes. No profile transition is performed.
+  Offline validation: five Guard/UXP regression suites 267/267; five panel/
+  user-config/bootstrap/probe suites 37/37; final targeted projection 3/3
+  and panel/config/probe 20/20 (overlapping batches), JS syntax and TypeScript
+  no-emit passed. The live document 62 remained active with new native
+  operations, so no build, restart, migration attestation, native probe or
+  deployment was performed. All live acceptance gates remain open.
+
+- 2026-12-03 — **Brush A–D source hardening; native acceptance remains open.**
+  Live read-only diagnostics found texture/dual-brush/wet-edge settings but no
+  active preset name; the installed-inventory planning route returned 594
+  presets without a pack ID. Separate tip metadata from explicit preset-name
+  evidence, report unavailable/conflicting identity, and preserve observed
+  native unit representations for hardness and roundness. Avoid reselecting
+  an already active Brush Tool in batch/setter paths. Before a disposable
+  probe, require a uniquely observed restorable baseline; verify document
+  incarnation, active layers, selection, tool, foreground and raw brush
+  settings after cleanup. Read transparent target alpha and composite RGB at
+  native resolution, independently of JPEG previews and command success.
+  Persist identity across dab/stroke batches, restoration and pixel evidence
+  in both journal and eligible receipt. Blank/hidden/unavailable or identity-
+  losing samples cannot authorize media/stamp profiles or preflight; old
+  receipts lacking proof are ineligible. Stop, migration and no-replay fences
+  remain intact. Remove the unconditional hard-brush-line recommendation;
+  recovery must use the original intent/style contract and retain artistic
+  debt when no suitable alternative is proven. Offline checks: first 83 tests
+  in six suites; final 234/234 in eleven suites, JavaScript syntax and TypeScript
+  no-emit passed. The real preset identity, restoration, pixel effect and
+  artistic fallback are not yet accepted. No migration attestation, build,
+  reload or mutation of the live portrait was performed.
+
+- 2026-12-03 — **P0: exact capture provenance after interrupted-pass recovery.**
+  The cat portrait's planned 1600 px preview differed from the 1400 px
+  JPEG attached by partial reconciliation. Persist actual whole-preview
+  capture parameters with the preview, carry them through reconciliation,
+  and resolve legacy attached captures through their exact later preview
+  record (same document, hash, path and sequence). Identity recovery,
+  accepted-anchor restoration and checkpoint capture share that resolver.
+  Missing/conflicting recovery provenance fails closed; no previous accepted
+  frame substitution, mutation replay, or journal rewrite. Regression tests
+  cover persisted and legacy captures, foreign evidence and changed pixels;
+  75/75 tests in five owning suites and no-emit typecheck passed.
+  Live rebind remains an acceptance step after MCP activation.
+
+- 2026-12-03 — **Unified imported/installed brush profile freshness and migration fence (source-only).**
+  Media and stamp profiles require the exact observed inventory/runtime
+  binding, immutable operation admission, completed probe journal/receipt,
+  matching source/preset/settings, and verified materialized evidence.
+  Legacy records without binding metadata cannot enter current profile
+  lists, classification, preflight, or stamp placement. Persisted
+  profile-derived preflight is checked at art-run setup and Guard admission,
+  rechecked under the execution lease before mutation, and reported stale
+  in readiness/capability projections. Candidate dynamics cannot be
+  substituted independently of the underlying profile. Complete installed
+  inventory is classified as full rather than filtered. Native receipt
+  result identity and content must agree; unresolved work cannot increment
+  its attempt. New dispatch (including an admitted not-claimed retry)
+  requires an operator-owned legacy migration attestation and rejects
+  known unresolved legacy receipts; no attestation was written to live state.
+  Public ToolRegistry regressions exercise imported probe -> classification ->
+  persisted preflight -> catalog/runtime drift -> refusal, including missing
+  metadata, contradictory receipts, fresh recovery and zero repeated native
+  probe dispatch. The public compact cycle rejects a stale persisted
+  preflight without painting, then accepts a current profile with its
+  original pressure-policy requirements. Stamp placement has a no-mutation
+  stale rejection regression. Expanded offline matrix: 565/565 tests in
+  11 files; after further hardening 21 focused tests in four files passed,
+  then 143 SessionStore and 12 brush-profile tests passed (fixture path
+  corrected to the required process family name). Final source no-emit
+  typecheck passed. COS FORK's independent shell-compat TS2532 was fixed
+  by checking the fixture turn before assignment: full no-emit typecheck
+  and three affected tests passed. Prior 124-pass/one-skipped COS provenance
+  matrix was not rerun without a production change. See the activation
+  boundary in PAINTING-WORK-DETAILS.md for the catalog witness limitation,
+  legacy migration and native acceptance. No build, dist change, restart,
+  deployment, commit or live Photoshop mutation.
+
+- 2026-12-03 — **Review follow-up: stable execution identity and canonical ownership (source-only).**
+  Delivery debt compares conversation and generation exactly, including
+  missing proof; valid prior observation closure remains independent of a
+  rejected next operation, while invalid finalization is not applied.
+  COS FORK binds publication hashes to the exact outer call/result and
+  derives review generation from session, conversation and native turn.
+  The probe journal now pins a stable name/occurrence/attempt operation
+  before dispatch, separately from inventory and profile freshness.
+  Unresolved, missing or conflicting native receipts cannot authorize a
+  new attempt. Replay returns original evidence only; recovered completion
+  without original post-probe inventory proof stays diagnostic. Missing
+  or corrupt materialized evidence rejects redelivery without painting.
+  The canonical layer resolver and shared owner index also cover semantic
+  continuation, duplicate durable owner rejection and atomic bootstrap
+  target completion without guessing a historical layer.
+  Offline verification: 709/709 tests in 22 PaintPilot files (58.39 s),
+  followed by 28/28 in three owning suites after evidence-error hardening;
+  PaintPilot no-emit typecheck passed both runs. COS: 124 passed, one skipped
+  across three suites; full typecheck remains blocked by the independently
+  modified shell-compat.test.ts:960 TS2532. No builds, dist changes,
+  deployment, restart or live Photoshop execution. Legacy uncertain probe
+  reconciliation and native acceptance remain activation gates.
+
+- 2026-12-03 — **Review recovery and installed media brush profiling (source-only).**
+  Invalidate unavailable review roles before redelivery, bound retries per
+  exact role, isolate roles on repeated multi-image failures and retain visual
+  debt. Reuse reviewed images only within a proven host turn generation.
+  COS FORK forwards exact locally published image hashes as transport evidence;
+  no model-visibility or mutation authority is inferred. Installed media
+  profiling now has its own runtime-observed inventory identity and verified
+  unique-name probe receipts, with no ABR import or synthetic pack id.
+  Reject ambiguous names and stale settings/inventory/runtime/evidence;
+  permit deliberate re-probe only after terminal completion and surface
+  disposable-document cleanup failures. Imported pack/stamp rules remain.
+  PaintPilot no-emit typecheck and 200 tests in eight owning files passed;
+  an additional focused Embedded Guard run passed 18 tests. COS call-context
+  and plugins-manager passed 119 tests (one skipped); full COS typecheck
+  reports unrelated shell-compat.test.ts TS2532. No build, dist changes,
+  restart or live Photoshop test. Native preset selection, full brush/color
+  state restoration and live image availability still require acceptance.
+
+- 2026-12-03 — **Canonical painting-layer contracts (source-only engineering).**
+  Reuse `layer-contract-fields.ts` for a typed create/continue/reconstruct
+  binding, shared name and rollback resolution and explicit target projection.
+  Construction, Painterly, PaintingIntent, explicit pass preparation and the
+  microplan compiler now use these primitives; keep receipt/semantic authority,
+  correction and final Guard validation independent. Distinguish authored
+  values from computed defaults and durable facts. Reject contradictory
+  explicit names, owner IDs, physical targets and rollback assessments rather
+  than silently replacing them. Preserve construction's aggregate correction
+  diagnostics. Verify missing and equivalent declarations, idempotence,
+  unchanged art fields and no dispatch on rejected compilation; extend
+  bootstrap coverage for a missing duplicate producer name.
+  Baseline: 101 tests passed. Integrated source check: 408 tests in 22 files
+  passed (44.85 s), with `tsc --noEmit --incremental false` successful.
+  After the final narrow bootstrap name fix, its owning suites and the intent
+  compiler passed 43 tests in four files, and the no-emit type check passed
+  again. No build, dist change, restart, deployment or live Photoshop test.
+  The live cat replay and independent artistic acceptance remain pending.
+
 - 2026-10-30 — **1.8.0-preview.2 candidate; not yet a published release.**
   Prepare a version-incremented, two-mode MCPB with a stable UXP companion,
   persistent user data outside the host extraction directory, validated mode

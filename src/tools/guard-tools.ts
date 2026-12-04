@@ -9,9 +9,10 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { ToolDefinition, ToolResult } from '../core/tool-registry.js';
 import { EmbeddedGuardRuntime, guardRuntimeErrorCode } from '../core/guard/runtime.js';
+import { isBrushProbeCommandId, FOOTPRINT_TRAITS_SCHEMA } from '../core/brush-probe-operation.js';
 import { ADDRESSES_PROBLEM_IDS_SCHEMA } from '../core/guard/problem-links.js';
 import { projectGuardDiagnostics, serializeGuardState } from '../core/guard/response-budget.js';
-import { currentToolExecutionContext } from '../core/execution-context.js';
+import { currentToolExecutionContext, reviewContextScopeId } from '../core/execution-context.js';
 import { ReviewContextCache, type ReviewContextImage } from '../core/guard/review-context-cache.js';
 import {
   COMPACT_GUARD_PROTOCOL_VERSION,
@@ -288,35 +289,29 @@ async function explicitReviewImageResult(
     : undefined;
   const incarnation = runtime.store.currentDocumentIncarnationId(documentId, projectionContext);
   const identityPending = runtime.store.artRunState(documentId, projectionContext)?.document_instance?.identity_pending;
-  const contextId = incarnation && !identityPending ? currentToolExecutionContext()?.reviewContextId : undefined;
+  const hostContext = incarnation && !identityPending ? currentToolExecutionContext() : undefined;
+  const contextId = hostContext?.reviewContextId;
+  const scopeId = reviewContextScopeId(contextId, hostContext?.reviewContextGeneration);
   const identity = JSON.stringify([documentId, incarnation]);
   let cache = reviewContextCaches.get(runtime);
   if (!cache) { cache = new ReviewContextCache(); reviewContextCaches.set(runtime, cache); }
   const confirmed = (entry: ReviewContextImage): boolean => {
     const source = runtime.store.read(entry.operation_id);
     return source?.verdict?.sha256 === entry.whole_sha256
-      && source.visual_delivery?.review_context_id === entry.context_id
+      && reviewContextScopeId(source.visual_delivery?.review_context_id, source.visual_delivery?.review_context_generation) === entry.context_id
       && source.visual_delivery?.bound_whole_sha256 === entry.whole_sha256
       && source.visual_delivery?.delivery_complete === true
       && source.continuation_timing?.review_image_response_boundary_complete === true
       && source.visual_delivery.delivered.some((item: Record<string, unknown>) => item.role === entry.role
         && item.sha256 === entry.sha256 && item.image_delivered_for_review === true);
   };
-  const deliveredHere = (entry: ReviewContextImage): boolean => {
-    const source = runtime.store.read(entry.operation_id);
-    return entry.operation_id === operationId && source.visual_delivery?.review_context_id === entry.context_id
-      && source.visual_delivery?.bound_whole_sha256 === entry.whole_sha256
-      && source.visual_delivery?.delivery_complete === true
-      && source.continuation_timing?.review_image_response_boundary_complete === true
-      && source.visual_delivery.delivered.some((item: Record<string, unknown>) => item.role === entry.role
-        && item.sha256 === entry.sha256 && item.image_delivered_for_review === true);
-  };
-  const reusable = (entry: ReviewContextImage) => confirmed(entry) || deliveredHere(entry);
+  // A prepared response alone does not prove that the model saw the image.
+  const reusable = confirmed;
   // A new known chat cannot inherit the assumption that a historical BEFORE was seen.
   const expectedRoles = [...new Set([...reviewRequestedRoles(review),
     ...(contextId && review.before?.sha256 ? ['before'] : []),
   ])];
-  const roles = requestedRoles?.length ? requestedRoles : expectedRoles;
+  let roles = [...new Set(requestedRoles?.length ? requestedRoles : expectedRoles)];
   const invalidRoles = roles.filter(role => !expectedRoles.includes(role));
   if (invalidRoles.length) {
     return json({
@@ -326,10 +321,24 @@ async function explicitReviewImageResult(
       available_roles: expectedRoles,
     }, true);
   }
-  const forceKey = cache.forcedKey(contextId, identity, operationId, record.preview.sha256, roles);
-  if (forceRedelivery && cache.wasForced(forceKey) && record.visual_delivery?.delivery_complete === true)
-    return json({ ok: false, code: 'guard_review_repeated_forced_delivery', execution: 'not-executed',
-      next_required_action: 'The same exact roles were already redelivered in this host-proven chat. Inspect those images; if still unavailable report the client image-availability blocker. Do not request the same bytes again or invent an observation.' }, true);
+  const forceKey = (role: string) => cache!.forcedKey(scopeId ?? contextId, identity, operationId,
+    reviewRoleFrame(review, role)?.sha256 ?? record.preview.sha256, [role]);
+  if (forceRedelivery) {
+    // An explicit availability failure supersedes earlier transport receipts.
+    for (const role of roles) {
+      const sha = reviewRoleFrame(review, role)?.sha256;
+      if (typeof sha === 'string') cache.invalidate(scopeId, identity, sha);
+    }
+    runtime.store.invalidateVisualDeliveryRoles(operationId, roles);
+    const eligible = roles.filter(role => cache!.forcedAttempts(forceKey(role)) < 2);
+    if (!eligible.length) return json({ ok: false, code: 'guard_review_repeated_forced_delivery',
+      execution: 'not-executed', unavailable_roles: roles,
+      next_required_action: 'Bounded exact-image redelivery exhausted. Resolve client image availability or use a new verified review context; do not replay painting or invent an observation.' }, true);
+    // On a repeated multi-image failure, isolate one role rather than sending
+    // the same oversized response again. Request remaining roles individually.
+    roles = eligible.some(role => cache!.forcedAttempts(forceKey(role)) > 0) ? eligible.slice(0, 1) : eligible;
+    for (const role of roles) cache.rememberForced(forceKey(role));
+  }
   const reviewRequestReceivedAt = new Date().toISOString();
 
   const images: Array<{ type: 'image'; data: string; mimeType: string }> = [];
@@ -376,7 +385,7 @@ async function explicitReviewImageResult(
       omitted.push({ role, reason: 'sha256_mismatch' });
       continue;
     }
-    const previous = forceRedelivery ? undefined : cache.image(contextId, identity, actualSha, reusable);
+    const previous = forceRedelivery ? undefined : cache.image(scopeId, identity, actualSha, reusable);
     const sameResponseIndex = responseImages.get(actualSha);
     if (previous || sameResponseIndex !== undefined) {
       delivered.push({ role, sha256: actualSha, image_delivered_for_review: true,
@@ -424,6 +433,14 @@ async function explicitReviewImageResult(
     metadata_reserve_bytes: REVIEW_METADATA_RESERVE_BYTES,
     expected_roles: expectedRoles,
     undelivered_roles: expectedRoles.filter(role => !new Set(delivered.map(item => item.role)).has(role)),
+    host_transport: {
+      context_generation_verified: !!scopeId,
+      prior_locally_published_roles: expectedRoles.filter(role => {
+        const sha = reviewRoleFrame(review, role)?.sha256;
+        return typeof sha === 'string' && hostContext?.reviewHostPublishedSha256?.includes(sha);
+      }),
+      model_availability: 'unknown_until_observation',
+    },
     timing: {
       protocol: 'photoshop.guard.continuation_timing.v1',
       request_received_at: reviewRequestReceivedAt,
@@ -481,6 +498,9 @@ async function explicitReviewImageResult(
     stage: record.stage ?? record.args?.stage ?? state?.current_stage ?? 'GLOBAL_BLOCK_IN',
     planner_task: task ? { task_id: task.task_id, summary: task.summary } : null,
     after_sha256: record.preview.sha256,
+    ...(state?.painting_profile === 'simple_graphic' ? { optional_form_guidance: presentationContext.language === 'ru'
+      ? 'Если новая фактура создаёт впечатление объёма, но читаемость крупной формы сомнительна, на этом же просмотре можно вызвать photoshop_analyze_value_structure для текущего document_id. Сравни уменьшенное серое изображение с подавленной мелкой фактурой с цветным кадром. Если крупные массы всё ещё сливаются, выбери одну конкретную поправку формы или тона (например, пятно под щекой для отделения шеи), вместо автоматического добавления фактуры. Если проблема ясна по цветному кадру или плоскостность намеренна, анализ не нужен. Это рекомендация, не обязательное ревью или запрет фактуры.'
+      : 'If added texture suggests volume but large-form readability remains doubtful, optionally use photoshop_analyze_value_structure for the current document_id during this same review. Compare its low-frequency grayscale thumbnail with the color frame. If major masses still merge, choose one concrete form or tone correction (e.g. the patch under a cheek separating it from the neck) instead of automatically adding texture. Skip analysis if the color frame already makes the correction clear or flatness is intentional. This is advice, not a mandatory review or texture gate.' } : {}),
     instruction: (presentationContext.language === 'ru'
       ? 'Посмотри на доставленные AFTER и BEFORE: что реально видно в форме, пропорциях, перспективе и освещении относительно исходного задания и выбранного стиля? Не используй отчёт о выполненных командах как доказательство. Запиши видимый результат в previous_observation.observed, самый важный оставшийся недостаток в primary_mismatch и честный target. Если цель не достигнута, следующий painting_intent или next_pass должен исправлять этот недостаток конкретным способом построения; при повторном провале меняй построение, а не добавляй фактуру или блики. Различай улучшение прохода, готовность стадии и всей работы. Если кадра или задания недостаточно, укажи неопределённость. Оцени primitive_footprint относительно формы объекта и задания: при доминировании плоской заготовки/пиктограммы укажи suspect и сохрани дефект объекта; unknown оставляет долг оценки. Успех локального прохода не закрывает этот долг. Полезную начальную заготовку можно сохранить. Дальность сама по себе не требует размытия: оцени воздушную перспективу, фокус, материал и выборочные края отдельно. Смягчение не исправляет геометрию; фильтр не закрывает долг формы только потому, что исчезли углы. Заполненные поля не доказывают качество; дополнительный вызов оценки не нужен.'
       : 'Inspect the delivered AFTER and BEFORE: what is actually visible in form, proportions, perspective and lighting against the original brief and intended style? Do not use executed commands as evidence. Put the visible result in previous_observation.observed, the largest remaining defect in primary_mismatch and an honest target. If the goal is unmet, the next painting_intent or next_pass must address that defect with a concrete construction change; after repeated failure change construction instead of adding texture or highlights. Distinguish pass improvement, stage readiness and whole-image completion. State uncertainty when the frame or brief is insufficient. Assess primitive_footprint against object form and the brief: use suspect for scaffold/pictogram-dominant representation and retain the object defect; unknown leaves assessment debt. Local pass success does not close this debt. Useful initial block-in pixels may be retained. Distance alone does not require blur: assess atmospheric perspective, focus, material and selective edges separately. Softening does not repair geometry; a filter does not clear form debt merely because corners disappear. Filled fields do not prove quality; no separate assessment call is needed.') + ' ' + supportContactWeightInstruction(presentationContext.language) + ' ' + modelReportLanguageDirective(presentationContext.language),
@@ -511,18 +531,17 @@ async function explicitReviewImageResult(
   const readyAt = new Date().toISOString();
   runtime.store.recordReviewResponseBoundary(operationId, receipt, readyAt);
   const briefSha = createHash('sha256').update(JSON.stringify(artisticReview.original_brief)).digest('hex');
-  const observedBrief = forceRedelivery ? undefined : cache.brief(contextId, identity, briefSha, confirmed);
+  const observedBrief = forceRedelivery ? undefined : cache.brief(scopeId, identity, briefSha, confirmed);
   const completeBody = JSON.parse(serialized.replace('"result_ready_at": "__guard_review_response_boundary__"', `"result_ready_at": ${JSON.stringify(readyAt)}`));
   const text = JSON.stringify(projectGuardDiagnostics(completeBody, runtime.runtimeDirectory,
     observedBrief ? { sha256: briefSha, operation_id: observedBrief.operation_id } : undefined));
-  if (contextId && receipt.delivery_complete) for (const item of delivered) {
+  if (scopeId && receipt.delivery_complete) for (const item of delivered) {
     if (item.reused_from) continue;
-    cache.remember({ context_id: contextId, document_identity: identity, sha256: String(item.sha256),
+    cache.remember({ context_id: scopeId, document_identity: identity, sha256: String(item.sha256),
       operation_id: operationId, role: String(item.role), whole_sha256: record.preview.sha256,
       ...(observedBrief ? {} : { brief_sha256: briefSha }),
     }, confirmed);
   }
-  if (forceRedelivery && receipt.delivery_complete) cache.rememberForced(forceKey);
   return {
     content: [{ type: 'text', text }, ...images],
     ...(receipt.delivery_complete ? {} : { isError: true }),
@@ -1163,6 +1182,7 @@ function paintingIntentSchema(): Record<string, unknown> {
         type: 'string',
         description: 'Select a compiler-owned deferred sub-pass after review; Guard reloads and revalidates the saved sub-pass.',
       },
+      edges: structuredClone(passProperties.edges),
       actions: {
         type: 'array',
         minItems: 1,
@@ -1599,16 +1619,21 @@ export function createGuardTools(runtime: EmbeddedGuardRuntime): ToolDefinition[
       tool: {
         name: 'photoshop_guard_brush_pack_profile',
         description:
-          'Profile an already imported brush pack; use photoshop_guard_brush_pack_ingest to import first. plan compares cached profiles to preset_states and returns role coverage and probe candidates. probe_media requires Photoshop/UXP, draws a disposable sheet and saves preview evidence plus a receipt when preset identity is verified; it may also return a JPEG. record_media/record_stamp save observed classifications to local profile records. build_preflight reads profiles against preset_states and returns complete with brush_preflight or missing_role_coverage; ok=true alone does not mean complete. Rejections return ok=false, code and message.',
+          'Profile installed Photoshop presets or an imported brush pack. Omit brush_pack_id for installed inventory; no ABR import required. plan compares cached profiles to preset_states and returns bounded candidates. probe_media defaults to exact identity; footprint_only=true is an explicitly authorized empty-workspace experiment with observed raw configuration and real pixels, never preset attribution. record_footprint saves an artistic observation of that sample; plan_footprints returns advisory samples and bounded candidates, not execution authority. record_media and record_stamp require a current verified preset receipt; record_stamp remains imported-pack only. build_preflight returns complete with brush_preflight or missing_role_coverage; ok=true alone does not mean complete.',
         inputSchema: {
           type: 'object',
           properties: {
-            action: { type: 'string', enum: ['plan', 'probe_media', 'record_media', 'record_stamp', 'build_preflight'],
+            action: { type: 'string', enum: ['plan', 'probe_media', 'record_media', 'record_stamp', 'build_preflight', 'record_footprint', 'plan_footprints'],
               description: 'plan: choose unprofiled candidates; probe_media: obtain real brush evidence; record_media/record_stamp: persist its classification; build_preflight: assemble evidence-supported scene roles.' },
-            brush_pack_id: { type: 'string', description: 'Imported pack identifier returned by brush_pack_ingest; required for plan, probe_media and build_preflight.' },
+            brush_pack_id: { type: 'string', description: 'Optional imported pack identifier; omit for installed inventory profiling.' },
+            footprint_only: { type: 'boolean', description: 'Explicit operator-authorized installed-brush footprint experiment with zero open documents. Does not certify preset identity or grant brush preflight authority.' },
+            footprint_intent: { type: 'string', minLength: 1, maxLength: 400, description: 'Freeform mark/material intent for plan_footprints, record_footprint and every new footprint_only probe. Keep the same intent for a search; at most five distinct native candidates are admitted per current inventory, stopping on a suitable reviewed sample.' },
+            footprint_traits: { ...FOOTPRINT_TRAITS_SCHEMA, description: 'Optional desired mark traits for plan_footprints; not evidence of observed pixels.' },
             preset_name: { type: 'string', description: 'Exact attributed preset name; required with occurrence_index for probe_media.' },
             occurrence_index: { type: 'number', minimum: 0, description: 'Zero-based occurrence of the exact preset name in the attributed inventory; required for probe_media, including occurrence 0.' },
-            inventory_total: { type: 'number', minimum: 1, description: 'Positive integer from the observed installed brush inventory; required for build_preflight.' },
+            probe_attempt: { type: 'integer', minimum: 0, maximum: 8, description: 'probe_media only: default 0 is idempotent. Increment by one for a deliberate fresh probe after the previous native probe completed, e.g. after settings drift. Uncertain probes cannot be replayed with a new attempt.' },
+            inventory_total: { type: 'number', minimum: 1, description: 'Optional exact total from current complete native inventory; derived internally if omitted.' },
+            candidate_presets: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string' }, description: 'Installed-inventory plan only: exact names to probe before effective settings are known. Duplicate or missing native names are not candidates.' },
             candidate_limit: { type: 'number', minimum: 1, maximum: 8, description: 'Maximum probe candidates returned by plan, default 4; no candidates are needed when all requested roles are already covered.' },
             required_roles: {
               type: 'array',
@@ -1617,7 +1642,7 @@ export function createGuardTools(runtime: EmbeddedGuardRuntime): ToolDefinition[
             },
             preset_states: {
               type: 'array',
-              description: 'Required for plan/build_preflight. Supply observed preset identity, effective settings and runtime provenance; only profiles matching these states count toward coverage.',
+              description: 'Required for build_preflight and imported-pack plan; installed plan can start with candidate_presets instead. Only profiles matching observed states count toward coverage.',
               items: {
                 type: 'object',
                 properties: {
@@ -1634,9 +1659,12 @@ export function createGuardTools(runtime: EmbeddedGuardRuntime): ToolDefinition[
             },
             profile: {
               type: 'object',
-              description: 'Required for record_media/record_stamp. Supply observed classification fields below. probe_operation_id is mandatory for stamps and lets media inherit identity/settings/evidence from the saved probe receipt; media without it must supply full provenance and evidence.',
+              description: 'Required for record_media/record_stamp. Supply observed classification fields and the verified probe_operation_id for either source.',
               properties: {
                 probe_operation_id: { type: 'string', description: 'Verified probe receipt identifier from probe_media evidence.operation_id / stable_command_id; an unverified probe is not eligible for recording.' },
+                observed: { type: 'string', minLength: 12, maxLength: 1200, description: 'record_footprint: visual description grounded in the delivered sample.' },
+                suitability: { type: 'string', enum: ['pass', 'fail', 'unknown'], description: 'record_footprint: artistic suitability for footprint_intent, never exact preset identity.' },
+                visual_traits: { ...FOOTPRINT_TRAITS_SCHEMA, description: 'record_footprint: only traits actually observed in the delivered sample; omit unknown traits.' },
                 brush_pack_id: { type: 'string' },
                 preset_name: { type: 'string' },
                 occurrence_index: { type: 'number', minimum: 0 },
@@ -1692,13 +1720,17 @@ export function createGuardTools(runtime: EmbeddedGuardRuntime): ToolDefinition[
         try {
           if (args.action === 'probe_media') {
             const result = await runtime.brushPackProbe(args);
+            if (result.ok === false) return json(result, true);
             const evidence = result.evidence && typeof result.evidence === 'object'
               ? result.evidence as Record<string, unknown>
               : {};
             const previewPath = typeof evidence.preview_path === 'string' ? evidence.preview_path : '';
             const previewSha = typeof evidence.preview_sha256 === 'string' ? evidence.preview_sha256 : '';
             const output = json(result);
-            if (previewPath && previewSha && existsSync(previewPath)) {
+            if (!previewPath || !previewSha || !existsSync(previewPath)) {
+              throw new Error(`brush_pack_probe_materialized_evidence_missing:${String(result.stable_command_id ?? '')}; do not replay the probe`);
+            }
+            {
               const bytes = readFileSync(previewPath);
               const actualSha = createHash('sha256').update(bytes).digest('hex');
               if (actualSha !== previewSha) throw new Error('brush_pack_probe_materialized_sha_mismatch');
@@ -1706,7 +1738,8 @@ export function createGuardTools(runtime: EmbeddedGuardRuntime): ToolDefinition[
             }
             return output;
           }
-          return json(executeBrushPackProfileAction(args));
+          const installedInventory = await runtime.installedBrushInventory();
+          return json(executeBrushPackProfileAction(args, { installedInventory }));
         } catch (error) {
           return json({
             ok: false,
@@ -1764,6 +1797,8 @@ export function createGuardTools(runtime: EmbeddedGuardRuntime): ToolDefinition[
                 inventory_total: { type: 'number', minimum: 1 },
                 inventory_query: { type: 'string' },
                 brush_pack_id: { type: 'string' },
+                probe_inventory_id: { type: 'string', description: 'Exact inventory binding returned by build_preflight; never synthesize it.' },
+                runtime_instance_witness: { type: 'string', description: 'Native runtime witness returned by build_preflight.' },
                 roles: {
                   type: 'array',
                   minItems: 1,
@@ -1989,10 +2024,20 @@ export function createGuardTools(runtime: EmbeddedGuardRuntime): ToolDefinition[
           // A workflow stall blocks equivalent retries, NOT a causally distinct candidate
           // that has passed the exact Guard compiler. Only report candidate-specific
           // readiness: the unconditional/global readiness remains unchanged.
-          const mutationAllowed = Boolean(lint.ok && document && !pending && snapshot.lock == null
+          const readiness = snapshot.paint_readiness as Record<string, unknown> | undefined;
+          const capability = (snapshot.capability_snapshots as Record<string, any> | undefined)?.[String(scopedDocumentId)];
+          const targetReady = readiness?.document_id === scopedDocumentId && readiness.document === 'ready'
+            && capability?.pinned_targets?.document_matches === true;
+          // Explicitly authorized navigation has its own validated contract;
+          // readiness for ordinary painting cannot be borrowed from another tab.
+          const navigation = Array.isArray(candidate.actions) && candidate.actions.length === 1
+            && candidate.actions[0]?.tool === 'photoshop_set_active_document'
+            && candidate.actions[0]?.args?.user_authorized_focus_switch === true;
+          const mutationAllowed = Boolean(lint.ok && (targetReady || navigation) && document && !pending && snapshot.lock == null
             && document.document_identity?.status === 'verified' && document.visual_barrier == null);
           return stateJson({ mode: 'document-scoped-next-pass-lint', document_id: scopedDocumentId,
             execution: 'not-executed', next_pass_lint: lint,
+            paint_readiness: readiness,
             mutation_allowed: mutationAllowed,
             mutation_gate: mutationAllowed ? 'candidate_guard_ready_cos_stop_requires_independent_check' : 'guard_not_ready',
             lock: snapshot.lock ?? null,
@@ -2007,11 +2052,16 @@ export function createGuardTools(runtime: EmbeddedGuardRuntime): ToolDefinition[
           const document = docs?.[String(scopedDocumentId)] ?? null;
           const pending = ['pending_reports', 'pending_operation_acks', 'pending_visual_verdicts', 'uncertain', 'active_jobs', 'identity_recovery_blockers']
             .some(key => Array.isArray(snapshot[key]) && (snapshot[key] as unknown[]).length > 0);
-          const mutationAllowed = Boolean(document && !pending && snapshot.lock == null
+          const readiness = snapshot.paint_readiness as Record<string, unknown> | undefined;
+          const capability = (snapshot.capability_snapshots as Record<string, any> | undefined)?.[String(scopedDocumentId)];
+          const targetReady = readiness?.document_id === scopedDocumentId && readiness.document === 'ready'
+            && capability?.pinned_targets?.document_matches === true;
+          const mutationAllowed = Boolean(targetReady && document && !pending && snapshot.lock == null
             && snapshot.next_required_action === 'ready' && document.next_required_action === 'ready'
             && document.document_identity?.status === 'verified');
           return stateJson({
             mode: 'document-scoped-readiness', document_id: scopedDocumentId,
+            paint_readiness: readiness,
             mutation_allowed: mutationAllowed,
             mutation_gate: mutationAllowed ? 'guard_ready_cos_stop_requires_independent_check' : 'guard_not_ready',
             lock: snapshot.lock ?? null,
@@ -2159,13 +2209,13 @@ export function createGuardTools(runtime: EmbeddedGuardRuntime): ToolDefinition[
       tool: {
         name: 'photoshop_guard_review_image',
         description:
-          'Deliver stored exact-image evidence for a completed visual Guard operation; use photoshop_get_preview for a fresh document preview instead. Obtain operation_id from photoshop_guard_cycle_auto or its completed job result. Returns JSON review instructions, operation_id and per-role delivery/omission metadata, plus MCP image blocks with recorded MIME types (normally JPEG); roles and image count depend on the stored review package. Omit roles for all required images, or request only missing roles. Already delivered exact images may be reused as confirmed same-chat references without resending bytes. Does not paint or capture a replacement frame, but records delivery receipts/timing and updates the review cache; delivery is not proof of visual observation. Inspect the actual images before submitting previous_observation through cycle_auto. review_scope=whole-scene requests whole-scene review metadata using the same images. Force redelivery only for unavailable/failed images with redelivery_reason; repeated forced delivery is rejected. Missing previews or invalid roles return isError=true with an error code; incomplete delivery lists undelivered_roles and next_required_action, not successful visual review.',
+          'Deliver stored exact-image evidence for a completed visual Guard operation; use photoshop_get_preview for a fresh document preview instead. Obtain operation_id from photoshop_guard_cycle_auto or its completed job result. Returns JSON review instructions and per-role metadata plus MCP image blocks. Omit roles for all required images, or request only missing roles. Previously observed exact images may be reused only within a verified host review generation. Does not paint or capture a replacement frame. Local host publication is not proof of model visibility. Inspect actual images before submitting previous_observation through cycle_auto. review_scope=whole-scene requests whole-scene metadata. Force redelivery only for unavailable/failed images with redelivery_reason: invalidates affected delivery receipts and allows two attempts per exact role, isolating roles on a repeated failure. Request remaining roles individually. Exhaustion preserves review debt; do not replay painting. Missing previews, invalid roles or incomplete delivery return isError=true with actionable metadata.',
         inputSchema: {
           type: 'object',
           properties: {
             operation_id: { type: 'string', description: 'Exact visual operation_id from photoshop_guard_cycle_auto or its completed job result, with a stored durable review preview. Not a job_id; historical images do not authorize current-frame continuation.' },
             review_scope: { type: 'string', enum: ['whole-scene'], description: 'Request whole-scene Critic/editable-scope metadata for retained-frame re-evaluation, final completion or replacement confirmation using the same exact images; cached deliveries are reused.' },
-            force_redelivery: { type: 'boolean', description: 'Only for unavailable/failed images; requires redelivery_reason. Same-operation exact delivered images in a host-proven chat are reused without claiming visual observation.' },
+            force_redelivery: { type: 'boolean', description: 'Only for unavailable/failed images; requires redelivery_reason. Invalidates affected delivery receipts and resends exact stored bytes within the per-role retry bound.' },
             redelivery_reason: { type: 'string', enum: ['images-unavailable', 'delivery-failed'], description: 'Required when force_redelivery=true: images-unavailable means the client cannot access the images; delivery-failed means image delivery failed. Never use for routine confirmation.' },
             roles: {
               type: 'array',
@@ -2207,7 +2257,7 @@ export function createGuardTools(runtime: EmbeddedGuardRuntime): ToolDefinition[
     {
       tool: {
         name: 'photoshop_guard_job_poll',
-        description: 'Inspect one asynchronous Guard job using the job_id returned by photoshop_guard_cycle_auto; use photoshop_guard_status for document/global readiness instead. Returns immediately without waiting for completion, starting replacement work or painting; polling may record a bookkeeping event in the Guard journal. Returns ok, job_id, state, process_state, timing/heartbeat fields, next and result when available. starting/running means poll the same job again; completed means inspect result and fetch missing completed visual review via photoshop_guard_review_image before submitting previous_observation. A completed process can still have state=uncertain and ok=false when its operation is partial or uncertain: process_state is not proof of successful execution. For uncertain/stalled/failed jobs follow next and the recovery guidance from photoshop_guard_resume and photoshop_guard_reconcile; never replace running/uncertain work with another mutation and never replay uncertain execution. Unknown or unreadable job ids return isError=true with code=guard_job_not_found.',
+        description: 'Inspect one asynchronous Guard job using the job_id returned by photoshop_guard_cycle_auto; use photoshop_guard_status for document/global readiness instead. Returns immediately without waiting for completion, starting replacement work or painting; polling may record a bookkeeping event in the Guard journal. Returns ok, job_id, state, process_state, operation_state, execution, timing/heartbeat fields, next and result when available. worker_outcome describes the historical worker result; the matching durable operation controls recovery. starting/running means poll the same job again. completed means follow current closure obligations, including visual review only if required; it is not proof of artistic success. A completed process can have state=uncertain or failed and ok=false, or a terminal classified partial/abandoned operation with state=completed and ok=false. operation_state and execution distinguish those outcomes. A reconciled partial operation requires only its remaining review/closure obligations, not another reconciliation of the classified outcome. operation_state=not-executed means correct the rejection without visual observation. For uncertain/stalled/failed jobs follow next and public recovery guidance; never replace running/uncertain work with another mutation and never replay uncertain execution. Unknown or unreadable job ids return isError=true with code=guard_job_not_found.',
         inputSchema: {
           type: 'object',
           properties: { job_id: { type: 'string', description: 'Exact opaque job_id returned by an asynchronous photoshop_guard_cycle_auto response. Reuse it unchanged for later polls; this is not an operation_id or document_id.' } },
@@ -2223,7 +2273,7 @@ export function createGuardTools(runtime: EmbeddedGuardRuntime): ToolDefinition[
     {
       tool: {
         name: 'photoshop_guard_reconcile',
-        description: 'Reconcile uncertain execution without replay. For a user-confirmed closed document, send id + outcome=abandoned + document_closed_confirmed=true + reason; Guard collects fresh document-list evidence internally. Do not read source or manufacture evidence ids.',
+        description: 'Reconcile uncertain execution without replay. For a brush-probe-operation:SHA256 id, capture_evidence inspects its durable native receipt; call again with id only to classify verified completion or cleanup/restoration, never replay. For a user-confirmed closed document, send id + outcome=abandoned + document_closed_confirmed=true + reason; Guard collects fresh document-list evidence internally. Do not read source or manufacture evidence ids.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -2242,6 +2292,7 @@ export function createGuardTools(runtime: EmbeddedGuardRuntime): ToolDefinition[
       },
       handler: async (args) => {
         try {
+          if (isBrushProbeCommandId(args.id)) return json(await runtime.reconcile(args));
           if (args.capture_evidence === true) {
             if (args.outcome !== undefined || args.state_id !== undefined || args.preview_id !== undefined) throw new Error('Capture and outcome classification require separate calls; inspect fresh evidence first');
             const evidence = await runtime.captureRecoveryEvidence(String(args.id ?? ''));

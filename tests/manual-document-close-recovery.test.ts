@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionStore } from '../src/core/guard/session-store.js';
 import { EmbeddedGuardRuntime } from '../src/core/guard/runtime.js';
 import { UXP_BRIDGE_REVISION } from '../src/core/guard/protocol-version.js';
@@ -65,7 +65,7 @@ function uncertainVisual(store: SessionStore, id: string, documentId: number) {
   store.setWorkflowLifecycle(documentId, 'active', 'operation_dispatched', id);
 }
 
-function runtimeWithDocuments(documents: Array<{ id: number; name?: string }> = [], onList = () => {}) {
+function runtimeWithDocuments(documents: Array<{ id: number; name?: string }> = [], onList = () => {}, staleZero = false) {
   const root = mkdtempSync(path.join(tmpdir(), 'manual-document-close-runtime-'));
   roots.push(root);
   const registry = new ToolRegistry();
@@ -96,8 +96,8 @@ function runtimeWithDocuments(documents: Array<{ id: number; name?: string }> = 
       expected_bridge_revision: UXP_BRIDGE_REVISION,
       revision_match: true,
       photoshop_version: '27.8',
-      document_count: documents.length,
-      active_document: documents[0] ?? null,
+      document_count: staleZero ? 0 : documents.length,
+      active_document: staleZero ? null : documents[0] ?? null,
       plugin_connected: true,
       reason: null,
       checked_at: '2026-10-03T00:00:00.000Z',
@@ -108,6 +108,96 @@ function runtimeWithDocuments(documents: Array<{ id: number; name?: string }> = 
 }
 
 describe('manual Photoshop document close recovery', () => {
+  it.each([true, false])('requires fresh native inventory even with cached zero (open=%s)', async open => {
+    let reads = 0;
+    const runtime = runtimeWithDocuments(open ? [{ id: 42 }] : [], () => { reads++; }, true);
+    runtime.store.observeDocumentInstance(42, witness('doc42'));
+    uncertainVisual(runtime.store, 'zero-poll-work', 42);
+    runtime.store.updatePaintingState(42, current => ({ ...current, pending_rollback: {
+      operation_id: 'zero-poll-work', required_undo_steps: 1,
+    } }));
+    const result = await (runtime as any).autoAbandonMissingDocuments('test_stale_zero');
+    expect(reads).toBe(1);
+    expect(result.length).toBe(open ? 0 : 1);
+    expect(!!runtime.store.visualBarrier(42)).toBe(open);
+    expect(!!runtime.store.artRunState(42).pending_rollback).toBe(open);
+    expect(runtime.store.artRunState(42).workflow_lifecycle.status).toBe(open ? 'active' : 'stopped');
+  });
+  it.each([
+    {ok:false,documents:[]},
+    {ok:true,documents:[{}]},
+    {ok:true,count:1,documents:[]},
+    {ok:true,documents:[{id:43},{id:43}]},
+    {ok:true,documents:[],active_document_id:42},
+    {ok:true,documents:[],details:{documents:[{id:42}]}},
+  ])('preserves rollback and barrier on ambiguous fresh inventory %j', async body => {
+    const runtime=runtimeWithDocuments([],()=>{},true);
+    runtime.store.observeDocumentInstance(42,witness('doc42'));
+    uncertainVisual(runtime.store,'ambiguous-inventory',42);
+    runtime.store.updatePaintingState(42,current=>({...current,pending_rollback:{operation_id:'ambiguous-inventory',required_undo_steps:1}}));
+    vi.spyOn(runtime as any,'invoke').mockResolvedValue({content:[{type:'text',text:JSON.stringify(body)}]});
+    const before=runtime.store.visualBarrier(42);
+    expect(await (runtime as any).autoAbandonMissingDocuments('test_invalid_inventory')).toEqual([]);
+    expect(runtime.store.visualBarrier(42)).toEqual(before);
+    expect(runtime.store.artRunState(42).pending_rollback).toBeTruthy();
+    expect(runtime.store.artRunState(42).workflow_lifecycle.status).toBe('active');
+  });
+  it('preserves obligations when the fresh list transport fails', async () => {
+    const runtime=runtimeWithDocuments([],()=>{throw Error('temporary list disconnect');},true);
+    runtime.store.observeDocumentInstance(42,witness('doc42'));
+    uncertainVisual(runtime.store,'list-disconnect',42);
+    runtime.store.updatePaintingState(42,current=>({...current,pending_rollback:{operation_id:'list-disconnect',required_undo_steps:1}}));
+    const before=runtime.store.visualBarrier(42);
+    expect(await (runtime as any).autoAbandonMissingDocuments('test_list_disconnect')).toEqual([]);
+    expect(runtime.store.visualBarrier(42)).toEqual(before);
+    expect(runtime.store.artRunState(42).pending_rollback.operation_id).toBe('list-disconnect');
+  });
+  it('recovers legitimate closure after a disconnect and an open-document observation', async () => {
+    let reads = 0;
+    const documents = [{ id: 42 }];
+    const runtime = runtimeWithDocuments(documents, () => {
+      if (++reads === 1) throw Error('temporary list disconnect');
+    }, true);
+    runtime.store.observeDocumentInstance(42, witness('doc42'));
+    uncertainVisual(runtime.store, 'retry-list', 42);
+    runtime.store.updatePaintingState(42, current => ({ ...current, pending_rollback: {
+      operation_id: 'retry-list', required_undo_steps: 1,
+    } }));
+    const barrier = runtime.store.visualBarrier(42);
+    const original = runtime.store.read('retry-list');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await (runtime as any).autoAbandonMissingDocuments('test_retry_list')).toEqual([]);
+      expect(runtime.store.visualBarrier(42)).toEqual(barrier);
+      expect(runtime.store.artRunState(42).pending_rollback?.operation_id).toBe('retry-list');
+      expect(runtime.store.read('retry-list')).toEqual(original);
+    }
+    documents.splice(0);
+    expect(await (runtime as any).autoAbandonMissingDocuments('test_retry_list')).toHaveLength(1);
+    expect(reads).toBe(3);
+    expect(runtime.store.visualBarrier(42)).toBeFalsy();
+    expect(runtime.store.artRunState(42).pending_rollback).toBeFalsy();
+    expect(runtime.store.artRunState(42).workflow_lifecycle.status).toBe('stopped');
+  });
+  it('does not apply an absence read to a lifecycle changed during the list', async () => {
+    const runtime=runtimeWithDocuments([],()=>{
+      runtime.store.setWorkflowLifecycle(42,'active','new workflow lifecycle','old-lifecycle-work');
+    },true);
+    runtime.store.observeDocumentInstance(42,witness('doc42'));
+    uncertainVisual(runtime.store,'old-lifecycle-work',42);
+    expect(await (runtime as any).autoAbandonMissingDocuments('test_lifecycle_race')).toEqual([]);
+    expect(runtime.store.visualBarrier(42)?.operationId).toBe('old-lifecycle-work');
+    expect(runtime.store.artRunState(42).workflow_lifecycle.reason).toBe('new workflow lifecycle');
+  });
+  it('preserves a new same-incarnation obligation registered during the inventory read', async () => {
+    const runtime=runtimeWithDocuments([],()=>{
+      runtime.store.updatePaintingState(42,current=>({...current,pending_rollback:{operation_id:'old-work',required_undo_steps:2}}));
+    },true);
+    runtime.store.observeDocumentInstance(42,witness('doc42'));
+    uncertainVisual(runtime.store,'old-work',42);
+    expect(await (runtime as any).autoAbandonMissingDocuments('test_new_rollback')).toEqual([]);
+    expect(runtime.store.visualBarrier(42)?.operationId).toBe('old-work');
+    expect(runtime.store.artRunState(42).pending_rollback.required_undo_steps).toBe(2);
+  });
   it('recovers a confirmed closed document in one public call with one internally closed evidence read', async () => {
     let reads = 0;
     const runtime = runtimeWithDocuments([{ id: 43 }], () => { reads++; });
@@ -226,6 +316,80 @@ describe('manual Photoshop document close recovery', () => {
     expect(store.statusCompact().uncertain).toContain('current-doc42-uncertain');
   });
 
+  it.each(['current', 'old', 'missing'])('authenticates close after confirmed reconnect: %s', kind => {
+    const store = makeStore();
+    const a = witness('original:42');
+    const b = { ...witness('reconnected:42'), session_id: 'reconnected' };
+    store.observeDocumentInstance(42, a);
+    uncertainVisual(store, 'reconnected-work', 42);
+    store.updatePaintingState(42, current => ({ ...current, current_frame: { sha256: 'frame' },
+      pending_rollback: { operation_id: 'reconnected-work', required_undo_steps: 1 } }));
+    store.observeDocumentInstance(42, b);
+    store.confirmDocumentSession(42, b, 'frame');
+    const result = store.abandonClosedDocument(42, { evidence_mode: 'uxp_document_close_notification',
+      ...(kind === 'missing' ? {} : { document_instance_witness: kind === 'current' ? b : a }) });
+    expect(result.abandoned).toBe(kind === 'current');
+    expect(!!store.visualBarrier(42)).toBe(kind !== 'current');
+    expect(!!store.artRunState(42).pending_rollback).toBe(kind !== 'current');
+    expect(store.read('reconnected-work').resolved?.outcome).toBe(kind === 'current' ? 'abandoned' : undefined);
+  });
+
+  it.each(['success', 'error'])('preserves abandonment when an in-flight native call returns %s', async outcome => {
+    const store = makeStore();
+    store.observeDocumentInstance(42, witness('closed'));
+    uncertainVisual(store, 'in-flight', 42);
+    const original = store.read('in-flight');
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const result = wait.then(() => outcome === 'success'
+      ? store.complete(original, { content: [{ type: 'text', text: '{"ok":true}' }] })
+      : store.fail(original, Error('late transport error')));
+    store.abandonClosedDocument(42, { document_instance_witness: witness('closed') });
+    release();
+    await result;
+    expect(store.read('in-flight').resolved?.outcome).toBe('abandoned');
+    expect(store.statusCompact().uncertain).not.toContain('in-flight');
+    expect(store.visualBarrier(42)).toBeFalsy();
+    expect(store.artRunState(42).workflow_lifecycle.status).toBe('stopped');
+  });
+
+  it('keeps the new incarnation untouched when historical absence reconciles the old one', async () => {
+    const store = makeStore();
+    store.observeDocumentInstance(42, witness('old'));
+    uncertainVisual(store, 'old-work', 42);
+    store.write({ id: 'old-absence', sequence: 2, created_at: '2026-10-03T00:01:00Z',
+      tool: 'photoshop_list_documents', args: {}, phase: 'completed', failed: false,
+      result: { content: [{ type: 'text', text: '{"ok":true,"documents":[]}' }] }, report: {} });
+    store.observeDocumentInstance(42, witness('new'));
+    uncertainVisual(store, 'new-work', 42);
+    const barrier = store.visualBarrier(42);
+    const state = store.artRunState(42);
+    store.reconcile({ id: 'old-work', outcome: 'abandoned', document_closed_confirmed: true,
+      documents_id: 'old-absence', reason: 'The user confirmed closure of the previous document.' });
+    expect(store.read('old-work').resolved.outcome).toBe('abandoned');
+    expect(store.visualBarrier(42)).toEqual(barrier);
+    expect(store.artRunState(42)).toEqual(state);
+    expect(store.read('new-work').resolved).toBeUndefined();
+  });
+
+  it('rejects stale close-only and same-ID recovery evidence after witness replacement', () => {
+    const store = makeStore();
+    store.observeDocumentInstance(42, witness('old'));
+    uncertainVisual(store, 'old-work', 42);
+    store.observeDocumentInstance(42, witness('new'));
+    expect(store.closeOnlyLifecycleOwner('old-work')).toMatchObject({ ok: false,
+      reason: expect.stringContaining('stale_document_instance') });
+    const common = { args: { document_id: 42 }, phase: 'completed', failed: false,
+      created_at: '2026-10-03T00:01:00Z', report: {} };
+    store.write({ ...common, id: 'new-state', sequence: 2, tool: 'photoshop_get_state',
+      result: { content: [{ type: 'text', text: JSON.stringify({ document: { id: 42, instanceWitness: witness('new') } }) }] } });
+    store.write({ ...common, id: 'new-preview', sequence: 3, tool: 'photoshop_get_preview',
+      preview: { sha256: 'a'.repeat(64), materialized_path: 'foreign.jpg' } });
+    expect(() => store.reconcile({ id: 'old-work', outcome: 'partial', state_id: 'new-state',
+      preview_id: 'new-preview', reason: 'This evidence belongs to the new document.' })).toThrow(/stale_document_instance/);
+    expect(store.read('old-work').preview).toBeUndefined();
+  });
+
   it('does not abandon a workflow for a Guard-controlled close notification', async () => {
     const runtime = runtimeWithDocuments([]);
     uncertainVisual(runtime.store, 'controlled-close-uncertain', 42);
@@ -245,6 +409,34 @@ describe('manual Photoshop document close recovery', () => {
       document_id: 42,
     });
     expect(runtime.store.statusCompact().uncertain).toContain('controlled-close-uncertain');
+  });
+
+  it.each([true, false])('requires fresh inventory for a close notification without witness (open=%s)', async open => {
+    let reads = 0;
+    const runtime = runtimeWithDocuments(open ? [{ id: 43 }, { id: 42 }] : [{ id: 43 }], () => { reads++; });
+    runtime.store.observeDocumentInstance(42, witness('doc42'));
+    uncertainVisual(runtime.store, 'witnessless', 42);
+    runtime.store.updatePaintingState(42, current => ({ ...current, pending_rollback: {
+      operation_id: 'witnessless', required_undo_steps: 1,
+    } }));
+    const result = await runtime.handleUxpBridgeEvent({ event: 'document_closed', document_id: 42, controlled: false });
+    expect(reads).toBe(1);
+    expect(result.abandoned).toBe(!open);
+    expect(!!runtime.store.visualBarrier(42)).toBe(open);
+    expect(!!runtime.store.artRunState(42).pending_rollback).toBe(open);
+  });
+
+  it('does not apply an absence read across an intervening incarnation change', async () => {
+    const runtime = runtimeWithDocuments([{ id: 43 }], () => {
+      runtime.store.observeDocumentInstance(42, witness('new42'));
+      uncertainVisual(runtime.store, 'new-work', 42);
+    });
+    runtime.store.observeDocumentInstance(42, witness('old42'));
+    uncertainVisual(runtime.store, 'old-work', 42);
+    await runtime.handleUxpBridgeEvent({ event: 'document_closed', document_id: 42, controlled: false });
+    expect(runtime.store.visualBarrier(42)?.operationId).toBe('new-work');
+    expect(runtime.store.read('new-work').resolved).toBeUndefined();
+    expect(runtime.store.artRunState(42).workflow_lifecycle.status).toBe('active');
   });
 
   it('keeps a successful Guard close terminal without fallback reclassifying it as abandonment', async () => {

@@ -143,6 +143,15 @@ describe('owner-local representation fidelity bridge', () => {
     expect(() => fixture.store.validateVerdictInput(verdictInput('figure-scaffold', sha, {
       primitive_footprint: 'suspect',
     }))).toThrow(/representation_fidelity_unresolved.*figures-owner/i);
+    try {
+      fixture.store.validateVerdictInput(verdictInput('figure-scaffold', sha, { primitive_footprint: 'suspect' }));
+      throw new Error('Expected a rejected scaffold verdict');
+    } catch (error) {
+      expect(error).toMatchObject({ issues: [expect.objectContaining({
+        code: 'representation_fidelity_unresolved', path: 'previous_observation.target',
+      })] });
+    }
+    expect(fixture.store.read('figure-scaffold')?.verdict).toBeUndefined();
   });
 
   it('persists scaffold debt per semantic owner, exposes it to continuation, and clears it only on a non-primitive resolving pass', () => {

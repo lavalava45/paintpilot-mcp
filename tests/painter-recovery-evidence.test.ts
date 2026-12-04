@@ -85,6 +85,40 @@ function fixture() {
 }
 
 describe('public painter recovery and evidence (offline mocks only)', () => {
+  it('distinguishes real brush techniques after failed dabs without licensing repeated tapered strokes', async () => {
+    const f = fixture();
+    const store = f.runtime.store;
+    const problem = 'fur-refine';
+    f.registry.register('photoshop_paint_strokes', {
+      tool: { name: 'photoshop_paint_strokes', description: 'Native stroke fixture', inputSchema: { type: 'object' } },
+      handler: async () => { throw new Error('Unexpected dispatch in admission test'); },
+    });
+    const operation = (id: string, step: any) => ({ id, tool: 'photoshop_execute_visual_microplan',
+      problem_id: problem, args: { document_id: 42, problem_id: problem, method_class: 'paint', steps: [step] } });
+    const failed = (op: any, sequence: number) => ({ ...op, sequence, created_at: new Date(sequence * 1000).toISOString(),
+      phase: 'completed', failed: false, visual: true, execution: 'completed',
+      verdict: { target_resolved: 'no', verdict: 'neutral', disposition: 'correct',
+        significance: { execution_effect: 'material', global: { mean_abs_rgb_delta: 0.02 } } } });
+    const dabs = operation('failed-dabs', { tool: 'photoshop_paint_dabs', args: { layer_id: 9, dabs: [{ x: 2, y: 3 }] } });
+    store.write(failed(dabs, 1));
+    const ordinary = { size: 5, opacity: 72, flow: 85, color: {red:205,green:191,blue:169},
+      points: [{x:2,y:3},{x:6,y:10}] };
+    const strokes = (id: string, stroke: any) => operation(id, { tool: 'photoshop_paint_strokes', args: {layer_id:9, strokes:[stroke]} });
+    const taper = strokes('taper', {...ordinary,dynamics:{size:[5,1],opacity:[72,28],steps:10}});
+    const dynamic = (op: any) => (f.runtime as any).collectDynamicOperationViolations(op);
+    expect(store.artisticRecoveryForProblem(42, problem, taper)).toMatchObject({
+      exhausted_method_classes: ['paint'], exhausted_paint_techniques: ['dabs'],
+    });
+    expect(await dynamic(dabs)).toEqual(expect.arrayContaining([expect.objectContaining({code:'artistic_strategy_change_required'})]));
+    expect(await dynamic(strokes('soft-curve',ordinary))).toEqual([]);
+    expect(await dynamic(taper)).toEqual([]);
+    store.write(failed(taper, 2));
+    const jitter = strokes('repeat-taper',{...ordinary,color:{red:2,green:3,blue:4},dynamics:{size:[8,2],opacity:[85,20],steps:8}});
+    expect(await dynamic(jitter)).toEqual(expect.arrayContaining([expect.objectContaining({code:'artistic_strategy_change_required'})]));
+    expect(await dynamic(strokes('soft-curve-2',ordinary))).toEqual([]);
+    f.replace();
+    expect(await dynamic(strokes('wrong-instance',ordinary))).toEqual(expect.arrayContaining([expect.objectContaining({code:'document_reincarnated'})]));
+  });
   it.each([{ ok: false, error: 'uxp_bridge_unavailable' }, { ok: true, data: {} }])(
     'does not turn an unavailable identity observation into a document mismatch: %j', async probe => {
       const f = fixture(); f.restart();
@@ -186,13 +220,17 @@ describe('public painter recovery and evidence (offline mocks only)', () => {
     expect(f.runtime.store.artRunState(42, undefined)?.current_frame.sha256).toBe(f.sha);
   });
 
-  it('registers grayscale evidence from the exact delivered frame without a Photoshop preview call', async () => {
+  it.each(['simple_graphic', 'nontrivial_painting'])('registers grayscale evidence from the exact delivered frame without a Photoshop preview call in %s', async profile => {
     const f = fixture();
+    f.runtime.store.updatePaintingState(42, current => ({ ...current, painting_profile: profile }));
     const result = await f.registry.execute('photoshop_analyze_value_structure', { document_id: 42 });
     const item = result.content.find(item => item.type === 'text');
     const body = JSON.parse(item?.type === 'text' ? item.text : '{}');
     expect(f.preview).not.toHaveBeenCalled();
     expect(body.source_preview_sha256).toBe(f.sha);
+    expect(result.content.filter(item => item.type === 'image')).toHaveLength(2);
+    expect(createHash('sha256').update(readFileSync(body.low_frequency_materialized_path)).digest('hex')).toBe(body.low_frequency_sha256);
+    expect(f.runtime.store.artRunState(42, undefined)?.current_frame.sha256).toBe(f.sha);
     expect(body.evidence_operation_id).toMatch(/^value-evidence-/);
     expect(createHash('sha256').update(readFileSync(body.materialized_path)).digest('hex')).toBe(body.grayscale_sha256);
     expect(f.runtime.store.read(body.evidence_operation_id)).toMatchObject({ phase: 'completed', failed: false, report: expect.anything(), operation_ack: expect.anything() });
@@ -261,6 +299,61 @@ describe('public painter recovery and evidence (offline mocks only)', () => {
 });
 
 describe('identity recovery terminal journal regression', () => {
+  it.each(['persisted-spec', 'legacy-source', 'wrong-source', 'changed-pixels'] as const)(
+    'uses the actual reconciled capture, not the planned pass capture (%s)', async mode => {
+      const f = fixture();
+      const store = f.runtime.store;
+      const original = { id: 'frame', tool: 'photoshop_execute_visual_microplan',
+        args: { document_id: 42, steps: [{ tool: 'photoshop_get_preview', args: { max_dimension_px: 1600, quality: 8 } }] },
+        preview_args: { max_dimension_px: 1600, quality: 8 },
+        visual: true, phase: 'uncertain', failed: true, sequence: 1, created_at: '2026-01-01T00:00:00.000Z' };
+      store.write(original);
+      store.write({ id: 'recovery-state', tool: 'photoshop_get_state', args: { document_id: 42 },
+        phase: 'completed', failed: false, sequence: 2, created_at: '2026-01-01T00:01:00.000Z',
+        result: { content: [{ type: 'text', text: JSON.stringify({ document: { id: 42, instanceWitness: witness('original') } }) }] } });
+      store.write({ id: 'recovery-preview', tool: 'photoshop_get_preview',
+        args: { document_id: 42, max_dimension_px: 1400, quality: 8 }, phase: 'completed', failed: false,
+        sequence: 3, created_at: '2026-01-01T00:02:00.000Z',
+        preview: { document_id: 42, sha256: f.sha, materialized_path: f.file, width: 16, height: 16 } });
+      store.bindRecoveryEvidence(original, store.read('recovery-state'), store.read('recovery-preview'), witness('original'));
+      store.reconcile({ id: 'frame', state_id: 'recovery-state', preview_id: 'recovery-preview',
+        outcome: 'partial', reason: 'Observed partial result without replaying the original mutation.' });
+      const reconciled = store.read('frame');
+      expect(reconciled.preview.capture_spec).toEqual({ max_dimension_px: 1400, quality: 8 });
+      expect(reconciled.preview_args.max_dimension_px).toBe(1600);
+      if (mode === 'legacy-source' || mode === 'wrong-source') {
+        delete reconciled.preview.capture_spec;
+        store.write(reconciled);
+      }
+      if (mode === 'wrong-source') {
+        const source = store.read('recovery-preview');
+        store.write({ ...source, args: { ...source.args, document_id: 99 } });
+      }
+      const before = store.read('frame');
+      const acceptedBytes = Buffer.from('different earlier accepted frame');
+      f.preview.mockImplementation(async (args?: any) => ({ content: [{ type: 'image' as const,
+        mimeType: 'image/jpeg', data: (args?.max_dimension_px === 1400 && args?.quality === 8 && mode !== 'changed-pixels'
+          ? readFileSync(f.file) : acceptedBytes).toString('base64') }] }));
+      f.restart();
+      if (mode === 'wrong-source') {
+        await expect(f.runtime.resumeWithRecovery({ document_id: 42, same_document_confirmed: true }))
+          .rejects.toThrow('document_identity_capture_spec_unverified');
+        expect(f.preview).not.toHaveBeenCalled();
+      } else if (mode === 'changed-pixels') {
+        await expect(f.runtime.resumeWithRecovery({ document_id: 42, same_document_confirmed: true }))
+          .rejects.toThrow('document_identity_frame_mismatch');
+      } else {
+        const result = await f.runtime.resumeWithRecovery({ document_id: 42, same_document_confirmed: true });
+        expect(result.identity_recovery).toMatchObject({ status: 'confirmed', frame_sha256: f.sha });
+      }
+      if (mode !== 'wrong-source') expect(f.preview).toHaveBeenCalledWith({
+        document_id: 42, include_image: true, max_dimension_px: 1400, quality: 8,
+      });
+      expect(store.read('frame')).toEqual(before);
+      expect(store.read('frame').execution).toBe('partial');
+      expect(!!store.artRunState(42)?.document_instance.identity_pending)
+        .toBe(mode === 'wrong-source' || mode === 'changed-pixels');
+    });
   it('recovers an explicitly confirmed untouched new document with no prior Guard frame or visual mutations', async () => {
     const f = fixture(); f.makePristine(); f.restart();
     const recovered: any = await f.runtime.resumeWithRecovery({ document_id: 42, same_document_confirmed: true });

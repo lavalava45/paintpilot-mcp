@@ -1,9 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { withToolExecutionContext } from '../core/execution-context.js';
+import { PaintPilotStopControl } from '../core/guard/paintpilot-stop-control.js';
 import { UXP_BRIDGE_REVISION } from '../core/guard/protocol-version.js';
 import { runWithDocumentId } from '../core/document-target.js';
 
@@ -1047,6 +1048,60 @@ describe('UXP bridge long-poll transport', () => {
     expect(await health.json()).toMatchObject({ pending: 0 });
   });
 
+  it('denies physical mutation claims after operation Stop and preserves read-only recovery', async () => {
+    const stop = new PaintPilotStopControl(receiptDirectory);
+    const operationId = 'stop-physical-operation';
+    const commandId = 'stop-physical-command';
+    const context = { guardOperationId: operationId,
+      assertGuardMutationAllowed: () => stop.assertMutationAllowed(operationId) };
+    const invoke = withToolExecutionContext(context, () =>
+      bridge.invokeUxpBridge('paint_dabs', {}, 2_000, { commandId }));
+    await waitForPendingCommand(base);
+    const delivered = await (await pluginPoll(base)).json();
+    expect(delivered.id).toBe(commandId);
+    stop.requestStop(operationId);
+    const claim = () => nativeFetch(`${base}/claim`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: commandId }),
+    });
+    expect(await (await claim()).json()).toMatchObject({
+      execute: false, receipt: { state: 'not-claimed', terminal: true },
+    });
+    await expect(invoke).resolves.toMatchObject({ ok: false, error: `paintpilot_stop_requested: ${operationId}` });
+    expect(await (await claim()).json()).toMatchObject({ execute: false });
+    await expect(withToolExecutionContext(context, () =>
+      bridge.invokeUxpBridge('paint_dabs', {}, 2_000, { commandId })))
+      .resolves.toMatchObject({ ok: false, error: `paintpilot_stop_requested: ${operationId}` });
+    const poll = pluginPoll(base);
+    await waitForPendingPoll(base);
+    const read = withToolExecutionContext(context, () =>
+      bridge.invokeUxpBridge('get_state', {}, 2_000));
+    const readCommand = await (await poll).json();
+    expect(readCommand.action).toBe('get_state');
+    await fetch(`${base}/result`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: readCommand.id, ok: true, data: {} }),
+    });
+    await expect(read).resolves.toMatchObject({ ok: true });
+  });
+
+  it('denies a queued physical command claim after the caller aborts', async () => {
+    const controller = new AbortController();
+    const commandId = 'abort-physical-command';
+    const invoke = withToolExecutionContext({ mcpAbortSignal: controller.signal }, () =>
+      bridge.invokeUxpBridge('paint_dabs', {}, 2_000, { commandId }));
+    await waitForPendingCommand(base);
+    expect((await (await pluginPoll(base)).json()).id).toBe(commandId);
+    controller.abort();
+    const claim = await nativeFetch(`${base}/claim`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: commandId }),
+    });
+    expect(await claim.json()).toMatchObject({ execute: false, receipt: { state: 'not-claimed', terminal: true } });
+    await expect(invoke).resolves.toMatchObject({ ok: false,
+      error: 'mcp_request_cancelled_before_uxp_dispatch: command not claimed' });
+  });
+
   it('probes durable receipt, absent, and corrupt journal states without dispatch', async () => {
     const receiptId = 'guard-probe-not-claimed';
     const invoke = bridge.invokeUxpBridge(
@@ -1313,4 +1368,308 @@ describe('UXP bridge long-poll transport', () => {
     ).resolves.toEqual(resultPayload);
   });
 
+});
+
+describe('legacy brush probe migration receipt retention', () => {
+  // Each isolated case gets a fresh listener; use the same HTTP transport as
+  // the existing bridge tests, without their automatic result/claim wrapper.
+  async function requestJson(url: string, payload?: object, timeoutMs = 3000): Promise<{ status: number; body: unknown }> {
+    const response = await nativeFetch(url, {
+      method: payload ? 'POST' : 'GET',
+      headers: payload ? { 'Content-Type': 'application/json' } : {},
+      body: payload ? JSON.stringify(payload) : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return { status: response.status, body: await response.json() };
+  }
+  const protocol = 'photoshop.uxp.command_receipt.v1';
+  type State = import('./uxp-bridge-server.js').UxpBridgeCommandState;
+  function seed(directory: string, id: string, state: State, time: number,
+    action = 'probe_media_brush', verifiedCompletion = true): string {
+    const stamp = new Date(time).toISOString();
+    const terminal = ['failed', 'completed', 'not-claimed'].includes(state);
+    const file = path.join(directory, createHash('sha256').update(id).digest('hex') + '.json');
+    writeFileSync(file, JSON.stringify({
+      protocol, params_signature: '{}',
+      receipt: { protocol, command_id: id, action, state, terminal,
+        created_at: stamp, updated_at: stamp,
+        ...(terminal ? { result: { protocol: TEST_RESULT_PROTOCOL,
+          id: verifiedCompletion ? id : 'wrong-id', ok: state === 'completed' } } : {}) },
+    }));
+    return file;
+  }
+
+  async function isolated(run: (bridge: typeof import('./uxp-bridge-server.js'), directory: string) => Promise<void>) {
+    const directory = mkdtempSync(path.join(tmpdir(), 'photoshop-legacy-retention-'));
+    const previous = process.env.PHOTOSHOP_UXP_RECEIPT_DIR;
+    const previousPort = process.env.PHOTOSHOP_UXP_BRIDGE_PORT;
+    process.env.PHOTOSHOP_UXP_RECEIPT_DIR = directory;
+    // Give each isolated journal its own OS-selected listener, so a recently
+    // closed bridge cannot receive a test request on the same reused port.
+    process.env.PHOTOSHOP_UXP_BRIDGE_PORT = '0';
+    vi.resetModules();
+    const bridge = await import('./uxp-bridge-server.js');
+    try {
+      await run(bridge, directory);
+    } finally {
+      vi.restoreAllMocks();
+      await bridge.shutdownUxpBridgeServer();
+      if (previous === undefined) delete process.env.PHOTOSHOP_UXP_RECEIPT_DIR;
+      else process.env.PHOTOSHOP_UXP_RECEIPT_DIR = previous;
+      if (previousPort === undefined) delete process.env.PHOTOSHOP_UXP_BRIDGE_PORT;
+      else process.env.PHOTOSHOP_UXP_BRIDGE_PORT = previousPort;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+
+  async function expectAdmissionBlocked(directory: string, id: string) {
+    const { EmbeddedGuardRuntime } = await import('../core/guard/runtime.js');
+    const { ToolRegistry } = await import('../core/tool-registry.js');
+    const client = await import('./uxp-bridge-client.js');
+    const root = path.join(directory, 'brush-records');
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(root, { recursive: true });
+    // Deliberately inconsistent operator attestation, confined to the test
+    // directory: surviving native evidence must override this declaration.
+    writeFileSync(path.join(root, 'probe-migration.v1.json'), JSON.stringify({
+      protocol: 'photoshop.brush_probe.migration.v1', disposition: 'legacy-reconciled',
+      unresolved_legacy_probes: false,
+    }));
+    const previous = process.env.PHOTOSHOP_BRUSH_PACK_RECORD_DIR;
+    process.env.PHOTOSHOP_BRUSH_PACK_RECORD_DIR = root;
+    const native = vi.spyOn(client, 'invokeUxpProbeMediaBrush');
+    const receiptProbe = vi.fn(async () => ({ status: 'absent' as const }));
+    try {
+      const runtime = new EmbeddedGuardRuntime(new ToolRegistry(), {
+        runtimeDirectory: path.join(root, 'controller'), workspaceRoot: root,
+        executionLeaseFile: path.join(root, 'execution.lock'), uxpCommandReceiptProbe: receiptProbe,
+      });
+      await expect(runtime.brushPackProbe({ preset_name: 'Wash', occurrence_index: 0 }))
+        .rejects.toThrow('brush_probe_legacy_execution_unresolved:' + id);
+      expect(native).not.toHaveBeenCalled();
+      expect(receiptProbe).not.toHaveBeenCalled();
+    } finally {
+      native.mockRestore();
+      if (previous === undefined) delete process.env.PHOTOSHOP_BRUSH_PACK_RECORD_DIR;
+      else process.env.PHOTOSHOP_BRUSH_PACK_RECORD_DIR = previous;
+    }
+  }
+
+  it.each(['failed', 'completed', 'queued', 'claimed'] as const)(
+    'preserves expired unresolved legacy %s evidence across startup before migration admission', async state => {
+      await isolated(async (bridge, directory) => {
+        const old = Date.now() - 60 * 60_000;
+        const id = 'brush-probe:legacy-startup-' + state;
+        const unresolved = seed(directory, id, state, old, 'probe_media_brush', false);
+        const original = readFileSync(unresolved);
+        const resolved = seed(directory, 'brush-probe:legacy-resolved', 'completed', old);
+        const notClaimed = seed(directory, 'brush-probe:legacy-not-claimed', 'not-claimed', old);
+        await bridge.ensureUxpBridgeServer();
+        expect(bridge.getUxpBridgeCommandReceipt(id)).toMatchObject({ state });
+        expect(readFileSync(unresolved)).toEqual(original);
+        expect(existsSync(resolved)).toBe(false);
+        expect(existsSync(notClaimed)).toBe(false);
+        expect(() => bridge.assertNoUnresolvedLegacyBrushProbes()).toThrow('brush_probe_legacy_execution_unresolved:' + id);
+        await bridge.shutdownUxpBridgeServer();
+        await bridge.ensureUxpBridgeServer();
+        expect(readFileSync(unresolved)).toEqual(original);
+        expect(() => bridge.assertNoUnresolvedLegacyBrushProbes()).toThrow('brush_probe_legacy_execution_unresolved:' + id);
+      });
+    });
+
+  it('retains a failed legacy receipt after TTL pruning by another command before admission', async () => {
+    await isolated(async (bridge, directory) => {
+      const now = Date.now();
+      const id = 'brush-probe:legacy-live-ttl';
+      const failed = seed(directory, id, 'failed', now);
+      const original = readFileSync(failed);
+      const ordinary = seed(directory, 'ordinary-expiring', 'completed', now, 'diagnostic_ping');
+      await bridge.ensureUxpBridgeServer();
+      vi.spyOn(Date, 'now').mockReturnValue(now + 16 * 60_000);
+      // No plugin or native dispatch: this unrelated invocation still prunes.
+      await expect(bridge.invokeUxpBridge('diagnostic_ping', {}, 100, { requireConnected: true }))
+        .resolves.toMatchObject({ ok: false, error: 'uxp_plugin_not_connected' });
+      expect(existsSync(ordinary)).toBe(false);
+      expect(readFileSync(failed)).toEqual(original);
+      expect(() => bridge.assertNoUnresolvedLegacyBrushProbes()).toThrow('brush_probe_legacy_execution_unresolved:' + id);
+      await expectAdmissionBlocked(directory, id);
+    });
+  });
+
+  it('retains a current colon-id terminal receipt until the durable probe admission is finalized', async () => {
+    await isolated(async (bridge, directory) => {
+      const { brushProbeCommandId, writeBrushProbeOperation } = await import('../core/brush-probe-operation.js');
+      const root = path.join(directory, 'brush-records');
+      const previous = process.env.PHOTOSHOP_BRUSH_PACK_RECORD_DIR;
+      process.env.PHOTOSHOP_BRUSH_PACK_RECORD_DIR = root;
+      try {
+        const id = brushProbeCommandId('Watercolor Brush on Dry', 0, 0);
+        const operation = { protocol: 'photoshop.brush_probe.operation.v1' as const,
+          command_id: id, preset_name: 'Watercolor Brush on Dry', occurrence_index: 0,
+          probe_attempt: 0, brush_pack_id: null, inventory_id: 'fixture', runtime_revision: 'fixture',
+          bridge_revision: UXP_BRIDGE_REVISION, state: 'admitted' as const };
+        writeBrushProbeOperation(root, operation);
+        const file = seed(directory, id, 'failed', Date.now() - 60 * 60_000, 'probe_media_brush', false);
+        const original = readFileSync(file);
+        await bridge.ensureUxpBridgeServer();
+        expect(bridge.getUxpBridgeCommandReceipt(id)).toMatchObject({ state: 'failed' });
+        expect(readFileSync(file)).toEqual(original);
+        await bridge.shutdownUxpBridgeServer();
+        await bridge.ensureUxpBridgeServer();
+        expect(readFileSync(file)).toEqual(original);
+        expect(bridge.getUxpBridgeCommandReceipt(id)).toMatchObject({ state: 'failed' });
+      } finally {
+        if (previous === undefined) delete process.env.PHOTOSHOP_BRUSH_PACK_RECORD_DIR;
+        else process.env.PHOTOSHOP_BRUSH_PACK_RECORD_DIR = previous;
+      }
+    });
+  });
+
+  it('persists and reloads a probe result with a binary descriptor beyond the ordinary receipt limit', async () => {
+    await isolated(async (bridge, directory) => {
+      const { brushProbeCommandId } = await import('../core/brush-probe-operation.js');
+      const id = brushProbeCommandId('Sampled brush fixture', 0, 0);
+      const file = seed(directory, id, 'claimed', Date.now());
+      const port = await bridge.ensureUxpBridgeServer();
+      const bytes = Buffer.alloc(300 * 1024, 173);
+      const raw = { _rawData: 'base64', _data: bytes.toString('base64') };
+      const response = await requestJson('http://127.0.0.1:' + port + '/result', {
+        protocol: TEST_RESULT_PROTOCOL, id, ok: true,
+        data: { configuration_evidence: { raw_options: { currentToolOptions: { brush: { sampledData: raw } } } } },
+      }, 10_000);
+      expect(response.status).toBe(200);
+      expect(readFileSync(file).length).toBeGreaterThan(256 * 1024);
+      await bridge.shutdownUxpBridgeServer();
+      await bridge.ensureUxpBridgeServer();
+      const receipt = bridge.getUxpBridgeCommandReceipt(id);
+      expect(receipt).toMatchObject({ state: 'completed', result: { data: {
+        configuration_evidence: { raw_options: { currentToolOptions: { brush: { sampledData: raw } } } },
+      } } });
+    });
+  });
+
+  it('retains the oldest unresolved legacy receipt under startup capacity pressure', async () => {
+    await isolated(async (bridge, directory) => {
+      const now = Date.now();
+      const id = 'brush-probe:legacy-capacity';
+      const failed = seed(directory, id, 'failed', now - 2_000);
+      const original = readFileSync(failed);
+      const oldestOrdinary = seed(directory, 'ordinary-capacity-0', 'completed', now - 1_000, 'diagnostic_ping');
+      for (let i = 1; i <= 512; i++)
+        seed(directory, 'ordinary-capacity-' + i, 'completed', now, 'diagnostic_ping');
+      await bridge.ensureUxpBridgeServer();
+      expect(existsSync(oldestOrdinary)).toBe(false);
+      expect(readFileSync(failed)).toEqual(original);
+      expect(bridge.getUxpBridgeCommandReceipt(id)).toMatchObject({ state: 'failed' });
+      expect(() => bridge.assertNoUnresolvedLegacyBrushProbes()).toThrow('brush_probe_legacy_execution_unresolved:' + id);
+      await expectAdmissionBlocked(directory, id);
+    });
+  });
+
+  it('never turns a pruned claimed-command completion into a new setter dispatch', async () => {
+    await isolated(async (bridge, directory) => {
+      const now = Date.now();
+      const id = 'setter-completion-pruned-before-recovery';
+      const file = seed(directory, id, 'completed', now, 'select_brush_preset');
+      await bridge.ensureUxpBridgeServer();
+      expect(bridge.getUxpBridgeCommandReceipt(id)).toMatchObject({ state: 'completed' });
+      // The recovery caller has seen an executed identity; the bounded bridge
+      // cache can expire before admission of its wait-only request.
+      vi.spyOn(Date, 'now').mockReturnValue(now + 16 * 60_000);
+      await expect(bridge.invokeUxpBridge('select_brush_preset', {}, 100, {
+        commandId: id, recoveryOnly: true,
+      })).resolves.toMatchObject({ ok: false, error: 'uxp_bridge_claimed_receipt_unavailable' });
+      expect(existsSync(file)).toBe(false);
+      expect(bridge.getUxpBridgeCommandReceipt(id)).toBeNull();
+    });
+  });
+
+  it.each([false, true])('admits a new command at exact capacity (mixed protected records: %s)', async mixed => {
+    await isolated(async (bridge, directory) => {
+      const now = Date.now();
+      const protectedId = 'brush-probe:legacy-reserved-capacity';
+      const protectedFile = mixed ? seed(directory, protectedId, 'failed', now - 2_000) : null;
+      const original = protectedFile ? readFileSync(protectedFile) : null;
+      const oldest = seed(directory, 'ordinary-reserve-0', 'completed', now - 1_000, 'diagnostic_ping');
+      for (let i = 1; i < (mixed ? 511 : 512); i++)
+        seed(directory, 'ordinary-reserve-' + i, 'completed', now, 'diagnostic_ping');
+      const port = await bridge.ensureUxpBridgeServer();
+      const base = 'http://127.0.0.1:' + port;
+      expect(existsSync(oldest)).toBe(true);
+      // An existing identity and a rejected new request must not evict a slot.
+      await expect(bridge.invokeUxpBridge('diagnostic_ping', {}, 100, {
+        commandId: 'ordinary-reserve-0', recoveryOnly: true,
+      })).resolves.toMatchObject({ ok: true });
+      await expect(bridge.invokeUxpBridge('diagnostic_ping', {}, 100, { requireConnected: true }))
+        .resolves.toMatchObject({ ok: false, error: 'uxp_plugin_not_connected' });
+      expect(existsSync(oldest)).toBe(true);
+      const id = 'ordinary-reserve-next';
+      const result = bridge.invokeUxpBridge('diagnostic_ping', {}, 5000, { commandId: id });
+      await Promise.race([
+        result.then(value => { throw new Error('Admission returned before poll: ' + JSON.stringify(value)); }),
+        vi.waitFor(() => expect(bridge.getUxpBridgeCommandReceipt(id)).toMatchObject({ state: 'queued' }), { timeout: 2000 }),
+      ]);
+      const poll = await requestJson(base + '/poll?protocol=' + encodeURIComponent(TEST_REGISTRATION_PROTOCOL)
+        + '&revision=' + encodeURIComponent(TEST_BRIDGE_REVISION));
+      expect(poll).toMatchObject({ status: 200, body: { id, action: 'diagnostic_ping' } });
+      const claim = await requestJson(base + '/claim', { id });
+      expect(claim).toMatchObject({ status: 200, body: { execute: true } });
+      const completed = await requestJson(base + '/result', { protocol: TEST_RESULT_PROTOCOL, id, ok: true, data: {} });
+      expect(completed.status).toBe(200);
+      await expect(result).resolves.toMatchObject({ ok: true, id });
+      expect(bridge.getUxpBridgeCommandReceipt(id)).toMatchObject({ state: 'completed' });
+      expect(existsSync(oldest)).toBe(false);
+      expect(bridge.getUxpBridgeCommandReceipt('ordinary-reserve-1')).not.toBeNull();
+      if (protectedFile) {
+        expect(readFileSync(protectedFile)).toEqual(original);
+        await bridge.shutdownUxpBridgeServer();
+        await bridge.ensureUxpBridgeServer();
+        expect(readFileSync(protectedFile)).toEqual(original);
+        expect(() => bridge.assertNoUnresolvedLegacyBrushProbes()).toThrow('brush_probe_legacy_execution_unresolved:' + protectedId);
+      }
+    });
+  }, 15_000);
+
+  it.each([512, 513])('fails closed with %s protected legacy receipts and no prunable capacity', async count => {
+    await isolated(async (bridge, directory) => {
+      const now = Date.now() - 60 * 60_000;
+      const ids = Array.from({ length: count }, (_, i) => 'brush-probe:legacy-saturation-' + i);
+      const files = ids.map(id => seed(directory, id, 'failed', now));
+      const originals = files.map(file => readFileSync(file));
+      await bridge.ensureUxpBridgeServer();
+      await expect(bridge.invokeUxpBridge('diagnostic_ping', {}, 100))
+        .resolves.toMatchObject({ ok: false, error: 'uxp_bridge_receipt_capacity_exceeded' });
+      for (let i = 0; i < files.length; i++) {
+        expect(readFileSync(files[i])).toEqual(originals[i]);
+      }
+      expect(() => bridge.assertNoUnresolvedLegacyBrushProbes()).toThrow('brush_probe_legacy_execution_unresolved:');
+    });
+  });
+
+  it.each(['queued', 'not-claimed'] as const)('does not dispatch a %s receipt through the claimed-only recovery path', async state => {
+    await isolated(async (bridge, directory) => {
+      const id = 'setter-recovery-' + state;
+      const file = seed(directory, id, state, Date.now(), 'select_brush_preset');
+      const original = readFileSync(file);
+      await bridge.ensureUxpBridgeServer();
+      await expect(bridge.invokeUxpBridge('select_brush_preset', {}, 100, {
+        commandId: id, recoveryOnly: true,
+      })).resolves.toMatchObject({ ok: false, error: 'uxp_bridge_claimed_receipt_unavailable', receipt: { state } });
+      expect(readFileSync(file)).toEqual(original);
+    });
+  });
+
+  it('does not classify a corrupt stable-command receipt as proof of non-execution even when disconnected', async () => {
+    await isolated(async (bridge, directory) => {
+      const id = 'setter-corrupt-before-recovery';
+      const file = seed(directory, id, 'failed', Date.now(), 'select_brush_preset');
+      writeFileSync(file, '{broken');
+      await bridge.ensureUxpBridgeServer();
+      const client = await import('./uxp-bridge-client.js');
+      await expect(client.invokeUxpSelectBrushPreset('Round', id)).resolves.toMatchObject({
+        ok: false, error: 'uxp_bridge_receipt_corrupt', pre_dispatch_rejected: false, receipt: null,
+      });
+      expect(readFileSync(file, 'utf8')).toBe('{broken');
+    });
+  });
 });

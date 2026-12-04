@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { ownershipEvidence, pendingCreatedLayers, committedSceneRecord } from './ownership-evidence.js';
+import { freshDocumentInventory } from './document-inventory.js';
 import { PROJECT_CHECKPOINT_PROTOCOL, projectFileIdentity, sha256Bytes, restoredProjectRecords, verifyProjectCheckpoint } from './project-checkpoint.js';
 import { chatCriticRequest, validateChatCritic, persistChatCritic, reconcileCriticReviewState } from './chat-critic.js';
 import { FrameReviewValidationError, validateReviewSections } from './review-validation.js';
@@ -12,10 +13,12 @@ import { adviseTaskContinuation } from './continuation-admissibility.js';
 import { paintingDevelopmentProvenance } from './painting-development-provenance.js';
 import { ANCHOR_SEMANTIC_FIELDS, ANCHOR_FINISH_FIELDS, replaceSnapshotFields, captureFrameSemanticSnapshot, validateFrameSemanticSnapshot, restoreFrameSemantics } from './frame-semantic-state.js';
 import { summarizePaintingMethodUsage } from './painting-method-usage.js';
+import { paintTechniqueKeys } from './paint-technique.js';
 import { summarizeCycleLatency } from './cycle-latency-summary.js';
 import { projectContinuationTimelineOperations } from './continuation-timeline-operations.js';
 import { projectCompilerAttemptAudit } from './compiler-attempt-audit-projection.js';
 import { sanitizeContractErrorProvenance } from './contract-error-provenance.js';
+import { sanitizeSemanticRetryWitness } from './semantic-retry.js';
 import { projectRecognitionMetrics } from './recognition-metrics-projection.js';
 import { projectArtisticThroughputObservations } from './artistic-throughput-observations.js';
 import { projectCompactFrameReferences } from './compact-frame-reference-projection.js';
@@ -31,7 +34,7 @@ import { reportText } from '../report-locales.js';
 import { criticObligationState } from './critic-obligations.js';
 import { editableScopeRequest, validateEditableScopeReview, persistEditableScopeReview, editableOwnerScopeIssue } from './editable-scope.js';
 import { normalizeBrushAllowedScales } from './brush-scale-fit.js';
-import { artisticContinuation, documentArtisticDebt, bindPaintingCompletion, wholeBriefCompletionContract } from './document-artistic-debt.js';
+import { artisticContinuation, documentArtisticDebt, bindPaintingCompletion, paintingCompletionMatchesFrame, wholeBriefCompletionContract } from './document-artistic-debt.js';
 import fs from 'node:fs';
 import { undoProofForPendingVerdict } from './undo-proof-projection.js';
 import { simpleGraphicFoundationAdvisory } from './simple-graphic-leniency.js';
@@ -718,7 +721,7 @@ function parseBrushPreflight(raw) {
       preferred_preset: preferredPreset,
       alternative_presets: alternatives,
       candidate_evidence: candidateEvidence,
-      effective_settings: effectiveSettings,
+      effective_settings: role.profile_id ? structuredClone(effective) : effectiveSettings,
       working_scale: workingScale,
       ...(allowedScales ? { allowed_scales: allowedScales } : {}),
       pressure_policy: pressurePolicy,
@@ -728,14 +731,17 @@ function parseBrushPreflight(raw) {
     };
   });
   const brushPackId = textOrUndefined(raw.brush_pack_id) ?? null;
+  if (brushPackId?.startsWith('installed-inventory-sha256:')) throw new Error('installed_inventory_is_not_imported_pack');
   const inventoryQuery = textOrUndefined(raw.inventory_query) ?? null;
   return {
     completed: true,
     inventory_observed: true,
     inventory_total: inventoryTotal,
     inventory_query: inventoryQuery,
-    inventory_scope: brushPackId ? 'brush-pack' : inventoryQuery ? 'filtered' : 'full',
+    inventory_scope: brushPackId ? 'brush-pack'
+      : inventoryQuery && !(inventoryQuery === 'installed-inventory' && textOrUndefined(raw.probe_inventory_id)) ? 'filtered' : 'full',
     brush_pack_id: brushPackId,
+    ...(textOrUndefined(raw.probe_inventory_id) ? { probe_inventory_id: textOrUndefined(raw.probe_inventory_id) } : {}),
     runtime_instance_witness: textOrUndefined(raw.runtime_instance_witness) ?? null,
     roles,
     recorded_at: new Date().toISOString(),
@@ -752,6 +758,7 @@ function parseBrushPackPolicy(raw, brushPreflight) {
   }
   const brushPackId = textOrUndefined(raw.brush_pack_id) ?? textOrUndefined(brushPreflight?.brush_pack_id);
   if (!brushPackId) throw new Error('brush_pack_policy.brush_pack_id is required');
+  if (brushPackId.startsWith('installed-inventory-sha256:')) throw new Error('installed_inventory_is_not_imported_pack');
   const preflightPackId = textOrUndefined(brushPreflight?.brush_pack_id);
   if (preflightPackId && preflightPackId !== brushPackId) {
     throw new Error(`brush_pack_policy_mismatch: policy=${brushPackId} brush_preflight=${preflightPackId}`);
@@ -1128,6 +1135,7 @@ export function visualStrategyFingerprint(request) {
     scale: context.scale ?? null,
     change_domains: context.change_domains,
     method_class: micro.method_class ?? null,
+    paint_techniques: paintTechniqueKeys(request),
     action_class: micro.action_class ?? null,
     brush_role: micro.paint_strategy?.brush_role ?? null,
     mutations: structuralMutations.map(row => row.descriptor),
@@ -1194,6 +1202,23 @@ function visualDeliveryState(record, receipt) {
     undelivered_roles: undeliveredRoles,
     delivery_complete: expectedRoles.length > 0 && undeliveredRoles.length === 0,
   };
+}
+
+// Reconstruct the fresh BEFORE requirements from durable capture provenance
+// if a crash happened before the first delivery receipt was persisted. A
+// baseline frame from an earlier pass is not a fresh BEFORE delivery role.
+function undeliveredComparisonRoles(record) {
+  const before = record.before_preview;
+  const after = record.preview;
+  const documentId = record.args?.document_id;
+  if (!before?.materialized_path || !after?.materialized_path
+    || !Number.isSafeInteger(documentId) || before.document_id !== documentId
+    || after.document_id !== documentId) return [];
+  const significance = assessVisualSignificance({ before, after, mode: significanceModeOf(record) });
+  return [
+    ...(before.focus?.sha256 && before.focus?.materialized_path && before.focus?.region && significance.local ? ['before_crop'] : []),
+    ...(before.sha256 && significance.global ? ['before'] : []),
+  ];
 }
 
 export function parseTexts(result) {
@@ -2243,6 +2268,7 @@ export class SessionStore {
             .map(String)
             .sort();
           const catalogChanged = existing.brush_preflight.inventory_total !== candidateBrushPreflight.inventory_total
+            || (existing.brush_preflight.probe_inventory_id ?? null) !== (candidateBrushPreflight.probe_inventory_id ?? null)
             || existing.brush_preflight.inventory_scope !== candidateBrushPreflight.inventory_scope
             || existing.brush_preflight.brush_pack_id !== candidateBrushPreflight.brush_pack_id
             || JSON.stringify(presetIdentity(existing.brush_preflight)) !== JSON.stringify(presetIdentity(candidateBrushPreflight));
@@ -2407,23 +2433,54 @@ export class SessionStore {
     const state = projectionContext ? projectionContext.paintingState : this.paintingState();
     return state.documents?.[String(documentId)];
   }
+  recordBelongsToDocumentInstance(record, documentId, documentState) {
+    if (!record || record.checkpoint_origin || record.args?.document_id !== documentId) return false;
+    if (record.id === documentState?.project_checkpoint_restore?.operation_id) return true;
+    const boundary = Number(documentState?.document_instance?.superseded_through_sequence
+      ?? documentState?.document_instance?.bootstrap_sequence ?? 0);
+    return !Number.isSafeInteger(boundary) || boundary <= 0 || Number(record.sequence ?? 0) > boundary;
+  }
+  assertRecoveryDocumentInstance(record, evidence: Array<Record<string, any>> = []) {
+    const documentId = record.args?.document_id;
+    if (!Number.isSafeInteger(documentId) || documentId <= 0) return;
+    const state = this.artRunState(documentId);
+    if (isAbandonedRecovery(this.read(record.id)) || state?.document_instance?.identity_pending
+      || ![record, ...evidence].every(item => this.recordBelongsToDocumentInstance(item, documentId, state))) {
+      throw new Error('stale_document_instance: recovery evidence and original operation must belong to the current document incarnation');
+    }
+    const witness = normalizeDocumentInstanceWitness(state?.document_instance?.confirmed_host_witness)
+      ?? normalizeDocumentInstanceWitness(state?.document_instance?.host_witness);
+    for (const item of evidence) {
+      if (item.tool !== 'photoshop_get_state') continue;
+      const body = parseTexts(item.result).find(row => row?.document || row?.data?.document);
+      const document = body?.document ?? body?.data?.document;
+      const observed = normalizeDocumentInstanceWitness(document?.instanceWitness);
+      if (witness && (Number(document?.id) !== documentId || !sameDocumentInstanceWitness(witness, observed))) {
+        throw new Error('stale_document_instance: recovery state lacks the current confirmed host witness');
+      }
+    }
+  }
+  bindRecoveryEvidence(record, stateRecord, previewRecord, observedWitness) {
+    this.assertRecoveryDocumentInstance(record, [stateRecord, previewRecord]);
+    const current = this.artRunState(record.args.document_id);
+    const expected = normalizeDocumentInstanceWitness(current?.document_instance?.confirmed_host_witness)
+      ?? normalizeDocumentInstanceWitness(current?.document_instance?.host_witness);
+    const observed = normalizeDocumentInstanceWitness(observedWitness);
+    if (!sameDocumentInstanceWitness(expected, observed) || !previewRecord.preview?.sha256) {
+      throw new Error('stale_document_instance: document changed during recovery preview capture');
+    }
+    previewRecord.recovery_evidence_binding = {
+      operation_id: record.id, state_id: stateRecord.id, preview_sha256: previewRecord.preview.sha256,
+      witness: observed,
+    };
+    this.write(previewRecord);
+  }
   currentDocumentRecords(documentId, suppliedRecords, projectionContext) {
     if (!Number.isSafeInteger(documentId) || documentId <= 0) return [];
     const records = suppliedRecords ?? projectionContext?.records ?? this.records();
     const state = projectionContext ? projectionContext.paintingState : this.paintingState();
     const documentState = state.documents?.[String(documentId)];
-    const supersededThroughSequence = Number(
-      documentState?.document_instance?.superseded_through_sequence
-      ?? documentState?.document_instance?.bootstrap_sequence
-      ?? 0
-    );
-    const live = records.filter(record => {
-      if (record.checkpoint_origin) return false;
-      if (record.args?.document_id !== documentId) return false;
-      if (record.id === documentState?.project_checkpoint_restore?.operation_id) return true;
-      if (!Number.isSafeInteger(supersededThroughSequence) || supersededThroughSequence <= 0) return true;
-      return Number(record.sequence ?? 0) > supersededThroughSequence;
-    });
+    const live = records.filter(record => this.recordBelongsToDocumentInstance(record, documentId, documentState));
     const restore = documentState?.project_checkpoint_restore;
     if (!restore) return live;
     const checkpoint = this.loadProjectCheckpoint(restore.checkpoint);
@@ -2448,8 +2505,14 @@ export class SessionStore {
       && path.resolve(record.checkpoint).toLowerCase() === path.resolve(file).toLowerCase())
       .sort((a, b) => Number(b.sequence ?? 0) - Number(a.sequence ?? 0))[0];
     if (!save) return undefined;
-    return { save, reference: save.project_checkpoint,
-      checkpoint: save.project_checkpoint ? this.loadProjectCheckpoint(save.project_checkpoint) : undefined };
+    try {
+      return { save, reference: save.project_checkpoint,
+        checkpoint: save.project_checkpoint ? this.loadProjectCheckpoint(save.project_checkpoint) : undefined };
+    } catch (error) {
+      // A known but damaged checkpoint is never an unrelated external image.
+      return { save, reference: save.project_checkpoint,
+        checkpoint_error: `project_checkpoint_unavailable: ${String(error?.message ?? error)}` };
+    }
   }
   writeProjectCheckpoint(id, observation, captureArgs) {
     const record = this.read(id);
@@ -2458,6 +2521,10 @@ export class SessionStore {
       throw Error('project_checkpoint_save_unverified');
     this.assertDocumentIdentityVerified(documentId);
     const state = this.paintingState().documents?.[String(documentId)];
+    const expectedWitness = normalizeDocumentInstanceWitness(state?.document_instance?.confirmed_host_witness)
+      ?? normalizeDocumentInstanceWitness(state?.document_instance?.host_witness);
+    if (!expectedWitness || !sameDocumentInstanceWitness(expectedWitness, observation.witness)
+      || observation.preview?.document_id !== documentId) throw Error('project_checkpoint_document_instance_mismatch');
     const frame = state?.current_frame;
     const origin = frame?.operation_id ? this.read(frame.operation_id) : undefined;
     if (!frame || !origin?.verdict || origin.verdict.disposition === 'rollback'
@@ -2475,7 +2542,9 @@ export class SessionStore {
     const file = path.join(this.directory, 'project-checkpoints', `${validId(id)}.json`);
     atomicJson(file, checkpoint);
     const reference = { save_operation_id: id, sha256: sha256Bytes(fs.readFileSync(file)) };
-    this.write({ ...record, project_checkpoint: reference });
+    const updated = { ...record, project_checkpoint: reference };
+    delete updated.project_checkpoint_error;
+    this.write(updated);
     return reference;
   }
   restoreProjectCheckpoint(id, reference, observation) {
@@ -2681,9 +2750,7 @@ export class SessionStore {
     const documentId = record.args?.document_id;
     if (!Number.isSafeInteger(documentId) || documentId <= 0) return { ok: true, document_id: null };
     const documentState = this.paintingState().documents?.[String(documentId)];
-    const bootstrapSequence = Number(documentState?.document_instance?.bootstrap_sequence ?? 0);
-    if (Number.isSafeInteger(bootstrapSequence) && bootstrapSequence > 0
-      && Number(record.sequence ?? 0) <= bootstrapSequence) {
+    if (!this.recordBelongsToDocumentInstance(record, documentId, documentState)) {
       return {
         ok: false,
         document_id: documentId,
@@ -4240,6 +4307,8 @@ export class SessionStore {
         if (!physicalStackCheck || physicalStackCheck.status === 'pending') {
           reportArtisticAdvice(`physical_stack_check_required: ${context.stage} has not yet been reviewed for depth, occlusion, opacity and layer order; a visual concern, not a Photoshop mutation veto`, artisticAdvisories);
         }
+        // No historical stack receipt is an advisory, not a null dereference.
+        if (!physicalStackCheck) return;
         if (physicalStackCheck.status === 'fail') {
           reportArtisticAdvice(`physical_stack_debt_unresolved: ${context.stage} still has visual scene-stack debt; review the outcome but do not dictate a painting method`, artisticAdvisories);
         }
@@ -5333,8 +5402,13 @@ export class SessionStore {
     }
     const state = this.paintingState();
     const current = state.documents?.[String(documentId)] ?? { document_id: documentId };
-    const expectedWitness = normalizeDocumentInstanceWitness(current.document_instance?.host_witness);
+    const expectedWitness = normalizeDocumentInstanceWitness(current.document_instance?.confirmed_host_witness)
+      ?? normalizeDocumentInstanceWitness(current.document_instance?.host_witness);
     const observedWitness = normalizeDocumentInstanceWitness(evidence.document_instance_witness);
+    const notification = (evidence.evidence_mode ?? 'uxp_document_close_notification') === 'uxp_document_close_notification';
+    if (notification && (!observedWitness || !expectedWitness || current.document_instance?.identity_pending)) {
+      return { abandoned: false, reason: 'document_close_identity_unverified', document_id: documentId };
+    }
     if (expectedWitness && observedWitness && !sameDocumentInstanceWitness(expectedWitness, observedWitness)) {
       return {
         abandoned: false,
@@ -5649,6 +5723,8 @@ export class SessionStore {
         // The compiler emits only hashed, bounded evidence; do not persist
         // raw artistic payloads, previews or model instructions in this audit.
         ...(originEvidence ? { contract_error_provenance: originEvidence } : {}),
+        ...(sanitizeSemanticRetryWitness(event.semantic_retry)
+          ? { semantic_retry: sanitizeSemanticRetryWitness(event.semantic_retry) } : {}),
         ...(outcome !== 'rejected' && previousRejected
           ? {
             ...(previousRejected.rejection_fingerprint
@@ -5971,6 +6047,11 @@ export class SessionStore {
         useful_partial_work: retainedImprovement(record),
         failed: true,
       }));
+    const paintAttempts = attemptRecords.filter(record => record.args?.method_class === 'paint');
+    const paintTechniques = paintAttempts.map(paintTechniqueKeys);
+    // Incomplete historical records cannot certify an unused technique.
+    const exhaustedPaintTechniques = paintTechniques.length && paintTechniques.every(keys => keys.length)
+      ? [...new Set(paintTechniques.flat())] : undefined;
     if (!attempts.length) return null;
     const context = visualContext(request ?? {});
     const resolution = this.artisticRecoveryResolution(documentId, {
@@ -6026,6 +6107,7 @@ export class SessionStore {
           : currentEscalationLevel;
     return {
       ...resolution,
+      ...(exhaustedPaintTechniques ? { exhausted_paint_techniques: exhaustedPaintTechniques } : {}),
       failed_attempt_count: attempts.length,
       attempt_count: attemptRecords.length,
       consecutive_unresolved: attemptRecords.length,
@@ -6314,7 +6396,7 @@ export class SessionStore {
         return `inspect pending multiscale review evidence for ${pendingClosure.id}, then call photoshop_guard_cycle_auto with previous_operation_id=${pendingClosure.id} + previous_observation; do not replay the artistic mutation`;
       }
       return 'call photoshop_guard_cycle_auto once with previous_operation_id=' + pendingClosure.id
-        + ' + previous_observation'
+        + (pendingClosure.visual ? ' + previous_observation' : ' (technical report/ack only; no visual observation)')
         + '; include next_pass to continue or omit it to finalize the last pass';
     }
     if (state.workflow_lifecycle?.status === 'stopped'
@@ -6524,9 +6606,15 @@ export class SessionStore {
            imaging_preflight: request.imaging_preflight,
          });
        if (painterly.error) add(painterly.error);
-       if (request.painterly_softening === undefined) capture(() => {
+       // Ordinary 2D filtering is not a camera/depth-of-field claim.
+       // Preserve strict validation for explicitly requested imaging and
+       // existing camera-bound owners, not every use of a raster filter.
+       const cameraDependent = request.imaging_preflight !== undefined
+         || request.scene_camera_imaging_model !== undefined
+         || owners.some(owner => owner.camera_binding != null || owner.physical_role === 'camera-post');
+       if (request.painterly_softening === undefined && cameraDependent) capture(() => {
         const camera = request.scene_camera_imaging_model ?? this.sceneCameraImagingModel(documentId, undefined, projectionContext);
-        if (!camera) throw new Error('imaging_preflight_camera_model_missing: direct blur requires the active camera model');
+        if (!camera) throw new Error('imaging_preflight_camera_model_missing: camera-dependent blur requires the active camera model');
         const model = normalizeSceneCameraImagingModel(camera);
         const imaging = normalizeImagingPreflight(request.imaging_preflight, model);
         if (request.tool === 'photoshop_apply_motion_blur' && imaging.effect_kind !== 'motion-blur') throw new Error('imaging_preflight_conflict: motion blur requires matching effect_kind');
@@ -6944,6 +7032,7 @@ export class SessionStore {
     }
     const record = {
       ...request,
+      ...(options.recoveryEvidenceFor ? { recovery_evidence_for: options.recoveryEvidenceFor } : {}),
       ...(artisticAdvisories.length ? { artistic_admission_warnings: artisticAdvisories } : {}),
       ...(options.authoredRequestFingerprint ? { authored_request_fingerprint: options.authoredRequestFingerprint } : {}),
       hash,
@@ -6991,6 +7080,12 @@ export class SessionStore {
     return record;
   }
   complete(record, result) {
+    const durable = this.read(record.id);
+    if (isAbandonedRecovery(durable)) {
+      const updated = { ...durable, late_native_result: result, late_native_result_at: new Date().toISOString() };
+      this.write(updated);
+      return updated;
+    }
     const bodies = parseTexts(result);
     const failed = result.isError === true || bodies.some(b => b.ok === false);
     const notExecuted = failed && bodies.some(b => b.execution === 'not-executed');
@@ -7133,7 +7228,8 @@ export class SessionStore {
       const barrier = this.visualBarrier(documentId);
       if (this.barrierOwnedByRecord(barrier, record)) this.clearVisualBarrier(documentId);
     }
-    if (updated.preview && record.tool === 'photoshop_get_preview' && Number.isSafeInteger(documentId) && documentId > 0) {
+    if (updated.preview && record.tool === 'photoshop_get_preview' && !record.recovery_evidence_for
+      && Number.isSafeInteger(documentId) && documentId > 0) {
       const barrier = this.visualBarrier(documentId);
       if (barrier?.requiresExternalPreview) {
         this.setVisualBarrier(documentId, {
@@ -7372,6 +7468,7 @@ export class SessionStore {
   attachPreview(id, result) {
     const record = this.read(id);
     if (!record) throw new Error('Unknown operation');
+    if (isAbandonedRecovery(record)) throw new Error('document_closed: cannot attach a late preview to an abandoned operation');
     const rawPreview = bindPreviewDocument(previewOf(result), record.args?.document_id);
     if (!rawPreview) throw new Error('A materialized preview is required');
     const preview = this.archiveProjectPreview(record, rawPreview);
@@ -7493,6 +7590,21 @@ export class SessionStore {
   reviewEvidenceSatisfies(record, requirement) {
     return this.reviewEvidenceState(record, requirement) === 'captured';
   }
+  invalidateVisualDeliveryRoles(id, roles: string[]) {
+    const record = this.read(id);
+    const receipt = record?.visual_delivery;
+    if (!receipt || receipt.bound_whole_sha256 !== record.preview?.sha256) return;
+    const context = currentToolExecutionContext();
+    const contextId = context?.reviewContextId;
+    const generation = context?.reviewContextGeneration;
+    const sameScope = receipt.review_context_id === contextId && receipt.review_context_generation === generation;
+    const state = visualDeliveryState(record, { ...receipt, delivered: sameScope ? receipt.delivered.filter(item => !roles.includes(item.role)) : [] });
+    record.visual_delivery = { ...receipt, ...state,
+      review_context_id: contextId, review_context_generation: generation,
+      omitted: roles.map(role => ({ role, reason: 'client_reported_unavailable' })) };
+    this.reviewResponseTimings.delete(id);
+    this.write(record);
+  }
   recordVisualDeliveryReceipt(id, delivery) {
     const record = this.read(id);
     if (!record) throw new Error(`Unknown visual operation for delivery receipt: ${id}`);
@@ -7506,11 +7618,14 @@ export class SessionStore {
       ? delivery.delivered.filter(item => item && typeof item.role === 'string' && typeof item.sha256 === 'string')
       : [];
     const contextId = currentToolExecutionContext()?.reviewContextId;
+    const generation = currentToolExecutionContext()?.reviewContextGeneration;
     const previous = record.visual_delivery?.bound_whole_sha256 === record.preview.sha256
       && record.visual_delivery?.review_context_id === contextId
+      && record.visual_delivery?.review_context_generation === generation
       ? record.visual_delivery
       : null;
-    const expectedRoles = [...new Set([...(previous?.expected_roles ?? []), ...incomingExpectedRoles])];
+    const expectedRoles = [...new Set([...(previous?.expected_roles ?? []), ...incomingExpectedRoles,
+      ...(!previous ? undeliveredComparisonRoles(record) : [])])];
     const deliveredByRole = new Map(
       (previous?.delivered ?? []).map(item => [item.role, item])
     );
@@ -7530,6 +7645,7 @@ export class SessionStore {
       operation_id: id,
       bound_whole_sha256: record.preview.sha256,
       ...(contextId ? { review_context_id: contextId } : {}),
+      ...(generation ? { review_context_generation: generation } : {}),
       transport: delivery?.transport ?? 'metadata_only',
       delivery_complete: complete,
       expected_roles: deliveryState.expected_roles,
@@ -7624,10 +7740,16 @@ export class SessionStore {
   visualDeliveryDebt(record) {
     if (!record?.visual || !record?.preview?.sha256) return null;
     const receipt = record.visual_delivery;
-    if (!receipt) return null;
     const contextId = currentToolExecutionContext()?.reviewContextId;
-    const sameContext = !contextId || receipt.review_context_id === contextId;
-    const deliveryState = visualDeliveryState(record, sameContext ? receipt : { ...receipt, delivered: [] });
+    const generation = currentToolExecutionContext()?.reviewContextGeneration;
+    // Absence is not a wildcard. A fresh explicit delivery in a legacy host
+    // may be used in that same unverified scope, but cannot inherit a proven
+    // generation's receipt (or another conversation's receipt).
+    const sameContext = receipt && receipt.review_context_id === contextId
+      && receipt.review_context_generation === generation;
+    const deliveryState = visualDeliveryState(record, sameContext ? receipt : {
+      ...receipt, ...(!receipt ? { expected_roles: ['after', ...undeliveredComparisonRoles(record)] } : {}), delivered: [],
+    });
     if (
       receipt?.protocol === 'photoshop.guard.visual_delivery.v1'
       && receipt.bound_whole_sha256 === record.preview.sha256
@@ -7641,7 +7763,7 @@ export class SessionStore {
       state: 'redelivery_required',
       expected_roles: deliveryState.expected_roles,
       undelivered_roles: deliveryState.undelivered_roles,
-      omitted: receipt.omitted ?? [],
+      omitted: receipt?.omitted ?? [],
       mutation_replay_allowed: false,
     };
   }
@@ -7996,8 +8118,12 @@ export class SessionStore {
       || deriveExecutionOutcome(record) !== 'completed') return undefined;
     const receipt = record.operation_receipt;
     if (receipt?.protocol !== OPERATION_RECEIPT_PROTOCOL || receipt.operation_id !== record.id
-      || receipt.phase !== 'completed' || receipt.execution !== 'completed'
       || typeof receipt.token !== 'string' || !receipt.token.trim()) return undefined;
+    const recovered = record.resolved?.outcome === 'completed'
+      && record.resolved.id === record.id
+      && record.resolved.receipt_token === receipt.token
+      && typeof record.resolved.state_id === 'string' && typeof record.resolved.preview_id === 'string';
+    if (!recovered && (receipt.phase !== 'completed' || receipt.execution !== 'completed')) return undefined;
     return record.id;
   }
 
@@ -8015,9 +8141,12 @@ export class SessionStore {
     const fallbackResult = JSON.stringify(bodies).slice(0, 700);
     const observedResult = artisticObservedResult(previousVerdict ?? record.verdict);
     // A visual tool's summary can repeat its goal; it is not image observation.
+    const reconciledResult = record.resolved?.outcome === 'completed' && record.resolved.id === record.id
+      && record.resolved.receipt_token === record.operation_receipt?.token
+      && typeof record.resolved.receipt_token === 'string' ? textOrUndefined(record.resolved.reason) : undefined;
     const rawResult = observedResult ?? (record.visual || isVisual(record.tool)
       ? undefined
-      : bodySummary || (fallbackResult.length >= 4 ? fallbackResult : 'Recorded execution completed.'));
+      : reconciledResult || bodySummary || (fallbackResult.length >= 4 ? fallbackResult : 'Recorded execution completed.'));
     const language = sidecarLanguage(
       presentation.language,
       record.artistic_commentary,
@@ -8150,6 +8279,7 @@ export class SessionStore {
       construction_bindings: this.constructionBindings(documentId, records, projectionContext),
       has_visual_frame: !!state.current_frame?.operation_id,
       painterly_frame: painterlyFrame,
+      current_frame_sha256: painterlyFrame?.sha256 ?? null,
       active_problem_id: textOrUndefined(state.active_problem?.problem_id),
       active_problem_scale: textOrUndefined(state.active_problem?.scale),
       brush_roles: Array.isArray(brush?.roles)
@@ -8182,6 +8312,9 @@ export class SessionStore {
         outcome: attempt.outcome,
         error_codes: attempt.error_codes ?? [],
       })),
+      recent_semantic_retry_attempts: (state.compiler_attempt_audit?.recent_attempts ?? [])
+        .filter(attempt => sanitizeSemanticRetryWitness(attempt.semantic_retry))
+        .map(attempt => ({ outcome: attempt.outcome, semantic_retry: attempt.semantic_retry })),
       logical_layer_owners: logicalLayerOwners,
       pending_created_layers: pendingCreatedLayers(this.currentDocumentRecords(documentId, records, projectionContext), documentId, logicalLayerOwners),
       scene_ownership_plan: sceneOwnershipPlan,
@@ -9755,10 +9888,35 @@ export class SessionStore {
   }
   anchorPreviewCaptureSpec(record) {
     if (!record || typeof record !== 'object') return null;
-    const candidates = [];
-    if (record.preview_args && typeof record.preview_args === 'object' && !Array.isArray(record.preview_args)) {
-      candidates.push(record.preview_args);
+    const normalize = (candidate) => {
+      const maxDimension = candidate?.max_dimension_px;
+      const quality = candidate?.quality;
+      if (!Number.isSafeInteger(maxDimension) || maxDimension < 1
+        || !Number.isSafeInteger(quality) || quality < 1 || quality > 12) return null;
+      return { max_dimension_px: maxDimension, quality };
+    };
+    // The capture specification belongs to these exact materialized bytes,
+    // not to the visual pass that originally requested a preview.
+    if (record.preview?.capture_spec !== undefined) return normalize(record.preview.capture_spec);
+    const recoveryId = record.resolved?.preview_id;
+    if (typeof recoveryId === 'string' && recoveryId !== record.id) {
+      const source = this.read(recoveryId);
+      if (!source || source.tool !== 'photoshop_get_preview' || source.phase !== 'completed' || source.failed
+        || source.args?.document_id !== record.args?.document_id
+        || source.preview?.document_id !== record.args?.document_id
+        || source.preview?.sha256 !== record.preview?.sha256
+        || source.preview?.materialized_path !== record.preview?.materialized_path
+        || source.created_at < record.created_at
+        || (record.sequence && !(source.sequence > record.sequence))) return null;
+      return normalize(source.preview.capture_spec ?? source.args);
     }
+    if (record.project_recovery?.checkpoint) {
+      const checkpoint = this.loadProjectCheckpoint(record.project_recovery.checkpoint);
+      if (checkpoint.preview?.sha256 !== record.preview?.sha256) return null;
+      return normalize(checkpoint.capture_args);
+    }
+    if (record.tool === 'photoshop_get_preview') return normalize(record.args);
+    const candidates = [];
     if (record.tool === 'photoshop_execute_visual_microplan') {
       const steps = Array.isArray(record.args?.steps) ? record.args.steps : [];
       for (const step of [...steps].reverse()) {
@@ -9767,12 +9925,12 @@ export class SessionStore {
         break;
       }
     }
+    if (record.preview_args && typeof record.preview_args === 'object' && !Array.isArray(record.preview_args)) {
+      candidates.push(record.preview_args);
+    }
     for (const candidate of candidates) {
-      const maxDimension = Number(candidate.max_dimension_px);
-      const quality = Number(candidate.quality);
-      if (!Number.isSafeInteger(maxDimension) || maxDimension < 1) continue;
-      if (!Number.isSafeInteger(quality) || quality < 1 || quality > 12) continue;
-      return { max_dimension_px: maxDimension, quality };
+      const spec = normalize(candidate);
+      if (spec) return spec;
     }
     return null;
   }
@@ -10082,6 +10240,7 @@ export class SessionStore {
     if (persist) this.updatePaintingState(documentId, current => {
       if (current.current_frame?.operation_id !== source.id || current.current_frame?.sha256 !== frame.sha256
         || current.original_brief !== state.original_brief
+        || (completion && !paintingCompletionMatchesFrame(completion, current))
         || (critic && this.currentDocumentIncarnationId(documentId) !== critic.document_incarnation_id)
         || (foundation && this.currentDocumentIncarnationId(documentId) !== foundation.document_incarnation_id))
         throw new Error('current_frame_review_stale: frame, brief or document changed during review');
@@ -10312,6 +10471,12 @@ export class SessionStore {
   }
   fail(record, error) {
     const durable = this.read(record.id);
+    if (isAbandonedRecovery(durable)) {
+      const updated = { ...durable, late_native_error: String(error?.message ?? error),
+        late_native_error_at: new Date().toISOString() };
+      this.write(updated);
+      return updated;
+    }
     if (durable?.phase === 'completed' && durable.result && durable.failed === false
       && durable.execution !== 'not-executed') {
       const updated = { ...durable,
@@ -10666,16 +10831,20 @@ export class SessionStore {
         },
       };
     }
+    const comparisonIssues = [];
     if (input.global_readability !== 'unknown' && !(comparisonProvenanceMatched && significance.global)) {
-      throw new Error('visual_comparison_gate: global_readability comparison requires a comparable whole-frame before preview; use global_readability=unknown otherwise');
+      comparisonIssues.push({ path: 'previous_observation.global_readability', code: 'visual_comparison_gate',
+        expected: 'unknown', actual: input.global_readability,
+        message: 'visual_comparison_gate: global_readability comparison requires a comparable whole-frame before preview; use global_readability=unknown otherwise' });
     }
     if (!comparisonProvenanceMatched
       && (input.verdict === 'improvement' || input.verdict === 'regression')) {
-      throw new Error(
-        'visual_comparison_gate: improvement/regression requires a comparable before preview from the same pinned document; ' +
-        'an unavailable machine metric may coexist with a directional visual judgment only when BEFORE and AFTER image evidence both exist with matching document provenance'
-      );
+      comparisonIssues.push({ path: 'previous_observation', code: 'visual_comparison_gate',
+        message: 'visual_comparison_gate: improvement/regression requires a comparable before preview from the same pinned document; ' +
+        'an unavailable machine metric may coexist with a directional visual judgment only when BEFORE and AFTER image evidence both exist with matching document provenance. ' +
+        'With AFTER-only evidence, report the visible form and unresolved/uncertain target without an unsupported directional claim; do not erase an observed regression or request rollback without its required evidence.' });
     }
+    if (comparisonIssues.length) throw new FrameReviewValidationError(comparisonIssues);
     const wholeFramePair = !comparisonBefore?.region && !comparisonBefore?.crop
       && !preview?.region && !preview?.crop
       && (comparisonBefore?.frame_kind ?? 'whole-frame') === 'whole-frame'
@@ -10717,9 +10886,8 @@ export class SessionStore {
       && input.primitive_footprint === 'suspect'
       && input.target_resolved === 'yes'
     ) {
-      throw new Error(
-        `representation_fidelity_unresolved: owner ${representationOwner.owner_id} remains primitive/scaffold-dominant; recognizability or low detail does not permit target_resolved=yes until the owner is represented without a suspect primitive footprint or an exact style-contract exemption is declared`
-      );
+      throw new FrameReviewValidationError([{ path: 'previous_observation.target', code: 'representation_fidelity_unresolved',
+        message: `representation_fidelity_unresolved: owner ${representationOwner.owner_id} remains primitive/scaffold-dominant; recognizability or low detail does not permit target_resolved=yes until the owner is represented without a suspect primitive footprint or an exact style-contract exemption is declared. Keep the target unresolved or uncertain if the scaffold remains; do not relabel its footprint without visual evidence.` }]);
     }
     if (
       representationOwner
@@ -10728,9 +10896,8 @@ export class SessionStore {
       && input.target_resolved === 'yes'
       && !['none', 'acceptable'].includes(input.primitive_footprint)
     ) {
-      throw new Error(
-        `representation_fidelity_unresolved: owner ${representationOwner.owner_id} has durable primitive-scaffold debt; closing it requires primitive_footprint=none|acceptable on the resolving pass or an exact style-contract exemption is declared`
-      );
+      throw new FrameReviewValidationError([{ path: 'previous_observation.target', code: 'representation_fidelity_unresolved',
+        message: `representation_fidelity_unresolved: owner ${representationOwner.owner_id} has durable primitive-scaffold debt; closing it requires primitive_footprint=none|acceptable on the resolving pass or an exact style-contract exemption is declared. Keep the target unresolved or uncertain unless current pixels support the resolution.` }]);
     }
     if (comparisonMetric.status === 'available' && input.verdict === 'improvement' && input.disposition === 'accept' && !executionChanged) {
       throw new Error(`visual_execution_gate: improvement cannot be accepted because no comparable decoded pixel change was detected. execution_effect=${significance.execution_effect}. ${significance.reason}`);
@@ -11282,6 +11449,11 @@ export class SessionStore {
   reconcile(input) {
     let record = this.read(input.id);
     if (!record) throw new Error('Expected an interrupted or uncertain operation');
+    if (isAbandonedRecovery(record)) {
+      if (input.outcome !== 'abandoned') throw new Error('document_closed: abandoned operation is terminal and cannot be reclassified');
+      return { resolved: record.resolved, current_document_recovery_allowed: false,
+        warning: 'Original abandoned operation remains non-replayable.' };
+    }
     if (input.outcome === 'not-executed' && this.hasDurableNotExecutedProof(record)) {
       record = this.finalizeDurableNotExecuted(record, 'reconcile_durable_not_executed_proof');
       record.resolved = {
@@ -11322,17 +11494,9 @@ export class SessionStore {
       }
       if (record.sequence && documentsRecord.sequence <= record.sequence) throw new Error('Recovery evidence must follow the interrupted operation');
       if (documentsRecord.tool !== 'photoshop_list_documents') throw new Error('Closed-document recovery requires photoshop_list_documents evidence');
-      const documentsBody = parseTexts(documentsRecord.result).find(body =>
-        Array.isArray(body?.documents) || Array.isArray(body?.details?.documents)
-      );
-      if (!documentsBody) throw new Error('photoshop_list_documents evidence did not contain a documents array');
-      const documents = Array.isArray(documentsBody.documents)
-        ? documentsBody.documents
-        : documentsBody.details.documents;
-      const targetStillOpen = documents.some(document => {
-        const id = document && typeof document === 'object' ? (document.id ?? document.document_id) : undefined;
-        return Number(id) === targetDocumentId;
-      });
+      const documents = freshDocumentInventory(parseTexts(documentsRecord.result));
+      if (!documents) throw new Error('photoshop_list_documents evidence did not contain a complete unambiguous documents array');
+      const targetStillOpen = documents.includes(targetDocumentId);
       if (targetStillOpen) throw new Error(`Document ${targetDocumentId} is still open; use same-document state/preview reconciliation`);
 
       record.resolved = {
@@ -11342,10 +11506,21 @@ export class SessionStore {
         at: new Date().toISOString(),
       };
       this.write(record);
-      this.clearVisualBarrier(targetDocumentId);
-      this.setWorkflowLifecycle(targetDocumentId, 'stopped', 'abandoned_document_absent', record.id);
+      const current = this.artRunState(targetDocumentId);
+      const currentRecords = this.currentDocumentRecords(targetDocumentId);
+      const barrier = this.visualBarrier(targetDocumentId);
+      const currentDocumentRecoveryAllowed = this.recordBelongsToDocumentInstance(record, targetDocumentId, current)
+        && !current?.document_instance?.identity_pending
+        && !currentRecords.some(candidate => !isRead(candidate.tool)
+          && Number(candidate.sequence ?? 0) > Number(documentsRecord.sequence ?? 0))
+        && (!barrier || this.barrierOwnedByRecord(barrier, record, currentRecords));
+      if (currentDocumentRecoveryAllowed) {
+        this.clearVisualBarrier(targetDocumentId);
+        this.setWorkflowLifecycle(targetDocumentId, 'stopped', 'abandoned_document_absent', record.id);
+      }
       return {
         resolved: record.resolved,
+        current_document_recovery_allowed: currentDocumentRecoveryAllowed,
         warning: 'Original operation remains non-replayable. Document absence closes the abandoned workflow but does not prove whether the interrupted action executed before the document was closed.',
       };
     }
@@ -11357,6 +11532,16 @@ export class SessionStore {
     if (record.sequence && evidence.some(r => r.sequence <= record.sequence)) throw new Error('Recovery evidence must follow the interrupted operation');
     if (evidence[0].tool !== 'photoshop_get_state' || !evidence[1].preview) throw new Error('Expected get_state and a materialized preview');
     if (record.args?.document_id && evidence.some(r => r.args?.document_id !== record.args.document_id)) throw new Error('Recovery evidence must target the same document');
+    this.assertRecoveryDocumentInstance(record, evidence);
+    const current = this.artRunState(record.args?.document_id);
+    const expectedWitness = normalizeDocumentInstanceWitness(current?.document_instance?.confirmed_host_witness)
+      ?? normalizeDocumentInstanceWitness(current?.document_instance?.host_witness);
+    const binding = evidence[1].recovery_evidence_binding;
+    if (expectedWitness && (binding?.operation_id !== record.id || binding.state_id !== evidence[0].id
+      || binding.preview_sha256 !== evidence[1].preview.sha256
+      || !sameDocumentInstanceWitness(expectedWitness, binding.witness))) {
+      throw new Error('stale_document_instance: collect a fresh bound recovery state/preview pair with photoshop_guard_reconcile capture_evidence=true');
+    }
     if (input.outcome === 'not-executed' && !this.hasDurableNotExecutedProof(record)) {
       throw new Error(
         'outcome=not-executed requires durable pre-dispatch evidence from the original operation; fresh state/preview alone cannot prove that no mutation executed'
@@ -11368,7 +11553,11 @@ export class SessionStore {
       && evidence[1]?.preview
       && !record.preview
     ) {
-      const preview = this.archiveProjectPreview(record, evidence[1].preview);
+      const captureSpec = this.anchorPreviewCaptureSpec(evidence[1]);
+      const preview = this.archiveProjectPreview(record, {
+        ...evidence[1].preview,
+        ...(captureSpec ? { capture_spec: captureSpec } : {}),
+      });
       record.preview = preview;
       record.preview_attached_at = new Date().toISOString();
       const documentId = record.args?.document_id;
@@ -11402,8 +11591,17 @@ export class SessionStore {
       record.phase = 'completed';
       record.failed = false;
       record.execution = 'completed';
+      if (record.error) {
+        record.recovery_original_error = record.error;
+        delete record.error;
+      }
       if (!isVisual(record.tool)) {
         record.visual = false;
+        if (record.operation_receipt?.operation_id === record.id
+          && record.operation_receipt?.protocol === OPERATION_RECEIPT_PROTOCOL
+          && typeof record.operation_receipt.token === 'string') {
+          record.resolved.receipt_token = record.operation_receipt.token;
+        }
         const documentId = record.args?.document_id;
         if (Number.isSafeInteger(documentId) && documentId > 0) {
           const barrier = this.visualBarrier(documentId);

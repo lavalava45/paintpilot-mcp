@@ -589,6 +589,30 @@ function parsePositiveIntegerArray(value: unknown, name: string): number[] {
   });
 }
 
+/** Shared protection contract for compact direct and bundled mutations. */
+export function parseProtectedLayerContract(args: Record<string, unknown>) {
+  const protectedLayerIds = parsePositiveIntegerArray(args.protected_layer_ids, 'protected_layer_ids');
+  const replaceProtectedLayerIds = parsePositiveIntegerArray(args.replace_protected_layer_ids, 'replace_protected_layer_ids');
+  for (const layerId of replaceProtectedLayerIds) {
+    if (!protectedLayerIds.includes(layerId)) {
+      throw new Error('replace_protected_layer_ids may contain only ids also declared in protected_layer_ids');
+    }
+  }
+  return { protectedLayerIds, replaceProtectedLayerIds };
+}
+
+export function assertProtectedLayerReplacementClass(replaceable: readonly number[], actionClass: unknown): void {
+  if (replaceable.length && actionClass !== 'REPLACE' && actionClass !== 'ERASE') {
+    throw new Error('replace_protected_layer_ids requires action_class=REPLACE or ERASE');
+  }
+}
+
+export function protectedLayerTargetError(target: number, protectedIds: readonly number[], replaceable: readonly number[]): string | null {
+  return protectedIds.includes(target) && !replaceable.includes(target)
+    ? `mutation targets protected layer ${target}; use a different target layer or explicitly declare replace_protected_layer_ids with action_class=REPLACE/ERASE`
+    : null;
+}
+
 
 
 export function isRegionBlockInStage(stage: string): boolean {
@@ -1223,16 +1247,7 @@ export function parseVisualMicroPlan(args: Record<string, unknown>): VisualMicro
     'style_recognition_features'
   );
   const protectedRegions = parseStringArray(args.protected_regions, 'protected_regions');
-  const protectedLayerIds = parsePositiveIntegerArray(args.protected_layer_ids, 'protected_layer_ids');
-  const replaceProtectedLayerIds = parsePositiveIntegerArray(
-    args.replace_protected_layer_ids,
-    'replace_protected_layer_ids'
-  );
-  for (const layerId of replaceProtectedLayerIds) {
-    if (!protectedLayerIds.includes(layerId)) {
-      throw new Error('replace_protected_layer_ids may contain only ids also declared in protected_layer_ids');
-    }
-  }
+  const { protectedLayerIds, replaceProtectedLayerIds } = parseProtectedLayerContract(args);
   const previousPreview = parsePreviousPreview(args.previous_preview);
 
 
@@ -1546,9 +1561,7 @@ export function parseVisualMicroPlan(args: Record<string, unknown>): VisualMicro
   }
 
   const actionClass = actionClassRaw as VisualMicroPlanActionClass;
-  if (replaceProtectedLayerIds.length && actionClass !== 'REPLACE' && actionClass !== 'ERASE') {
-    throw new Error('replace_protected_layer_ids requires action_class=REPLACE or ERASE');
-  }
+  assertProtectedLayerReplacementClass(replaceProtectedLayerIds, actionClass);
   const mutationTool = steps[mutationIndex]!.tool;
   if (actionClass === 'ROLLBACK' && (mutationIndexes.length !== 1 || mutationTool !== 'photoshop_undo')) {
     throw new Error('ROLLBACK micro-plans must use photoshop_undo as their visual mutation');

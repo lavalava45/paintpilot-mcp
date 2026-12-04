@@ -52,6 +52,21 @@ function offline() {
 }
 
 describe('first-pass contract recovery from recorded CoS tiger rejection', () => {
+  it('rejects ambiguous durable ownership even when a numeric target matches just one duplicate row', async () => {
+    const { registry, store, executed } = offline();
+    store.compactPassContext = () => ({ painting_profile: 'simple_graphic', logical_layer_owners: [
+      { hypothesis_id: 'tail', layer_id: 71 }, { hypothesis_id: 'tail', layer_id: 72 },
+    ] });
+    const pass = { request_key: 'duplicate-owner', document_id: 42, goal: 'Paint the existing tail', stage: 'FORM', scale: 'global',
+      actions: [{ id: 'paint', tool: 'photoshop_paint_regions', args: { regions: [{ id: 'tail', layer_id: 71,
+        color: { red: 30, green: 40, blue: 50 }, contours: [{ points: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 10 }] }] }] } }] };
+    const before = structuredClone(pass);
+    const cycle = await compileGuardCycle({ next_pass: pass }, store, registry);
+    expect(cycle.violations.map(v => v.code)).toContain('semantic_target_owner_ambiguous');
+    expect(cycle.rejection).toBeDefined();
+    expect(executed()).toBe(0);
+    expect(pass).toEqual(before);
+  });
   it('returns the selected executor contract and a specific correction for the untruncated CoS command', async () => {
     const { registry, store, executed } = offline();
     const selection = createMethodPaletteTools(registry).find(x => x.tool.name === 'photoshop_select_painting_method')!;
@@ -132,15 +147,34 @@ describe('first-pass contract recovery from recorded CoS tiger rejection', () =>
     expect((bound.pass.actions as any)[0].args.name).toBe('Tiger | silhouette');
     const cycle = await compileGuardCycle({ next_pass: corrected }, store, registry);
     expect(cycle.violations, JSON.stringify(cycle.violations)).toEqual([]);
+    const equivalent = structuredClone(corrected);
+    equivalent.actions[0].args.name = '  Tiger | silhouette  ';
+    equivalent.layer_separation_check.rollback_value = ' HIGH ';
+    const equivalentCycle = await compileGuardCycle({ next_pass: equivalent }, store, registry);
+    expect(equivalentCycle.violations, JSON.stringify(equivalentCycle.violations)).toEqual([]);
+    expect((equivalentCycle.nextOperation?.args as any).logical_layer).toMatchObject({ layer_name: 'Tiger | silhouette', rollback_value: 'high' });
+    const absent = structuredClone(corrected);
+    delete absent.logical_layer.layer_name;
+    const absentCycle = await compileGuardCycle({ next_pass: absent }, store, registry);
+    expect(absentCycle.violations, JSON.stringify(absentCycle.violations)).toEqual([]);
+    expect((absentCycle.nextOperation?.args as any).logical_layer.layer_name).toBe(`Pass ${absent.request_key}`);
+    const conflictRollback = structuredClone(corrected);
+    conflictRollback.logical_layer.rollback_value = 'low';
+    const rejectedRollback = await compileGuardCycle({ next_pass: conflictRollback }, store, registry);
+    expect(rejectedRollback.violations).toEqual(expect.arrayContaining([expect.objectContaining({
+      code: 'canonical_layer_contract_conflict', details: expect.objectContaining({ path: 'next_pass.layer_separation_check.rollback_value' }) })]));
     expect(executed()).toBe(0);
     const mismatch = structuredClone(corrected);
     mismatch.actions[0].args.name = 'Wrong unrelated layer';
-    const synchronized = prepareTechnicalPassBindings(mismatch, {});
-    expect(synchronized.issues).toEqual([]);
-    expect((synchronized.pass.actions as any)[0].args.name).toBe('Tiger | silhouette');
-    expect(synchronized.repairs).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: 'normalize', path: 'next_pass.actions[].args.name' }),
+    const conflicted = prepareTechnicalPassBindings(mismatch, {});
+    expect(conflicted.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'next_pass.actions[0].args.name', message: expect.stringContaining('Explicit new-layer names disagree') }),
     ]));
+    expect((conflicted.pass.actions as any)[0].args.name).toBe('Wrong unrelated layer');
+    const refused = await compileGuardCycle({ next_pass: mismatch }, store, registry);
+    expect(refused.violations).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'technical_binding_conflict',
+      details: expect.objectContaining({ path: 'next_pass.actions[0].args.name' }) })]));
+    expect(executed()).toBe(0);
     expect((mismatch.actions as any)[0].args.name).toBe('Wrong unrelated layer');
     // The same preparation must pin only exact durable facts, not artistic choices.
     const context = { document_incarnation_id: 'doc-42-current',

@@ -297,7 +297,8 @@ describe('recovery state machine repository harness', () => {
     });
     const action = expectCanonicalAgreement(restarted);
     expect(action).toContain('previous_operation_id=closure-debt');
-    expect(action).toContain('previous_observation');
+    expect(action).toContain('no visual observation');
+    expect(action).not.toContain('previous_observation');
     expect(action).not.toContain('previous_report');
     expect(action).not.toContain('previous_operation_ack');
     expect((restarted.statusCompact() as any).uncertain).not.toContain('closure-debt');

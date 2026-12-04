@@ -11,11 +11,13 @@ import { compileMinimalOwnerBootstrap } from './ownership-bootstrap-compiler.js'
 import { ownerContextForPass } from './ownership-evidence.js';
 import { ContractErrorProvenanceObserver } from './contract-error-provenance.js';
 import { criticalPreservationFailures } from './contract-preservation.js';
+import { semanticRetryWitness, semanticRetryDecision, unresolvedNativeRetry } from './semantic-retry.js';
 import { normalizeSimpleGraphicPass } from './simple-graphic-leniency.js';
 import { directMethodApplicability } from './direct-method-applicability.js';
 import { brushRoleMatchesScale } from './brush-scale-fit.js';
 import { constructionExecutionIssue, unexpandedConstructionPrerequisites } from './construction-execution.js';
 import { ConstructionError, expandConstructionPass, type ConstructionModel } from '../object-construction.js';
+import { resolvePaintingLayerContract, resolveLayerRollbackValue, indexPaintingLayerOwners, type PaintingLayerLifecycle } from '../layer-contract-fields.js';
 import { PainterlyError, expandPainterlyPass, type PainterlyFrame } from '../painterly-strokes.js';
 import { prepareGeometryContract, geometryContractRecipe } from '../geometry-contract.js';
 import { perspectiveEvidenceIssues } from '../scene-perspective-validation.js';
@@ -38,6 +40,9 @@ import {
 import { UXP_BRIDGE_REVISION } from './protocol-version.js';
 import {
   VISUAL_MICROPLAN_MUTATION_TOOLS,
+  parseProtectedLayerContract,
+  assertProtectedLayerReplacementClass,
+  protectedLayerTargetError,
   preflightDeferredStepReferences,
   resolveVisualMicroPlanMutationBudget,
   visualMicroPlanMethodClassForStep,
@@ -172,6 +177,8 @@ export interface GuardCycleCompilerStore {
     document_incarnation_id?: string | null;
     art_director?: Record<string, unknown> | null;
     recent_geometry_contract_attempts?: Array<{ problem_id?: string; outcome: string; error_codes: string[] }>;
+    recent_semantic_retry_attempts?: Array<{ outcome: string; semantic_retry: unknown }>;
+    current_frame_sha256?: string | null;
   };
   planAcceptedAnchorRestore?(
     documentId: number,
@@ -255,6 +262,8 @@ export interface GuardCompilerRepairAudit {
 }
 
 export interface GuardCycleCompilerOptions {
+  /** Internal only: one revalidation after demonstrated consolidation loss. */
+  withoutIntentConsolidation?: boolean;
   plannedPhysicalStackReview?: boolean;
   plannedEditableScopeReview?: Record<string, unknown>;
   /** Provisional source for one pending accept+Undo cycle, never retained at dispatch. */
@@ -539,6 +548,7 @@ function compactObservationToVerdict(
           : 'The requested visual target remains unresolved or uncertain in the supplied observation.'),
       global_readability: text(observation.global_readability) ?? 'unknown',
       primitive_footprint: text(observation.primitive_footprint) ?? 'unknown',
+      ...(observation.distribution_intent !== undefined ? { distribution_intent: observation.distribution_intent } : {}),
       trend_signals: Array.isArray(observation.trend_signals) ? observation.trend_signals : [],
       ...(observation.softness_review !== undefined ? { softness_review: observation.softness_review } : {}),
       ...(observation.physical_stack_check !== undefined ? { physical_stack_check: observation.physical_stack_check } : {}),
@@ -1208,6 +1218,21 @@ function compileCompactPass(
     // hints into an impossible constraint on a registered layer-management
     // command. Unknown/forbidden tools still fail through their normal gates.
     const methodApplicability = directMethodApplicability(registry, onlyTool);
+    if (!bootstrap && onlyTool !== 'photoshop_undo') {
+      const { violations: explicitMethodViolations } = collectCompactMethodAdmissibility({
+        mutationSteps: [onlyAction],
+        avoidMethodIds: raw.avoid_method_ids,
+        knownMethods: new Map(),
+        methodClassForStep: () => undefined,
+      });
+      violations.push(...explicitMethodViolations);
+      const preferred = text(raw.preferred_method_id);
+      if (methodApplicability === 'painting-method' && preferred && Array.isArray(raw.avoid_method_ids)
+        && raw.avoid_method_ids.map(text).includes(preferred)) {
+        violations.push(violation('next_operation', 'artistic_method_unavailable',
+          `preferred_method_id=${preferred} is explicitly excluded by avoid_method_ids`));
+      }
+    }
     const authoredMethodHints = !!(visualIntent || impactClass || text(raw.preferred_method_id)
       || (Array.isArray(raw.avoid_method_ids) && raw.avoid_method_ids.length));
     if (!bootstrap && methodApplicability === 'native-nonpainting' && authoredMethodHints) {
@@ -1242,6 +1267,8 @@ function compileCompactPass(
             avoidMethodIds: Array.isArray(raw.avoid_method_ids) ? raw.avoid_method_ids.map(text).filter(Boolean) as string[] : [],
             documentId: Number(documentId),
             runtimeRevision: UXP_BRIDGE_REVISION,
+            styleContract: art?.style_contract as OpenStyleContract | undefined,
+            styleChangeDomains: directChangeDomains,
           });
           if (!plan.allowedExecutionTools.includes(onlyTool)
             && !text(raw.construction_role)
@@ -1267,6 +1294,17 @@ function compileCompactPass(
     }
     if (DIRECT_BLUR_TOOLS.has(onlyTool)) {
       const layerId = actionArgs.layer_id;
+      try {
+        const protection = parseProtectedLayerContract(raw);
+        assertProtectedLayerReplacementClass(protection.replaceProtectedLayerIds, directActionClass);
+        if (typeof layerId === 'number' && Number.isSafeInteger(layerId) && layerId > 0) {
+          const error = protectedLayerTargetError(layerId, protection.protectedLayerIds, protection.replaceProtectedLayerIds);
+          if (error) violations.push(violation('next_operation', 'protected_layer_target', error));
+        }
+      } catch (error) {
+        violations.push(violation('next_operation', 'protected_layer_contract_invalid',
+          error instanceof Error ? error.message : String(error)));
+      }
       if (typeof layerId !== 'number' || !Number.isSafeInteger(layerId) || layerId <= 0) {
         violations.push(violation('next_operation', 'blur_target_layer_required', 'Blur requires one explicit numeric layer_id; active-layer selection is not ownership authority.'));
       }
@@ -1329,7 +1367,7 @@ function compileCompactPass(
       if (raw.imaging_preflight === undefined) {
         normalizations.push({ code: 'artistic_imaging_review_advisory', message: 'Optional blur imaging review missing.' });
       } else if (!camera) {
-        normalizations.push({ code: 'artistic_imaging_review_advisory', message: 'Blur imaging review cannot use an absent camera model.' });
+        violations.push(violation('next_operation', 'imaging_preflight_camera_model_missing', 'Explicit blur imaging review requires the active camera model.'));
       } else {
         try {
           const imaging = normalizeImagingPreflight(raw.imaging_preflight, camera);
@@ -1691,7 +1729,11 @@ function compileCompactPass(
     normalizations.push({ code: 'artistic_imaging_review_advisory', message: 'Optional camera/post imaging review was not supplied.' });
   } else if (raw.imaging_preflight !== undefined) {
     if (!applicableSceneCameraImagingModel) {
-      normalizations.push({ code: 'artistic_imaging_review_advisory', message: 'Optional imaging review has no camera model.' });
+      if (mutationSteps.some(step => DIRECT_BLUR_TOOLS.has(text(step.tool) ?? ''))) {
+        violations.push(violation('next_operation', 'imaging_preflight_camera_model_missing', 'Explicit blur imaging review requires the active camera model.'));
+      } else {
+        normalizations.push({ code: 'artistic_imaging_review_advisory', message: 'Optional imaging review has no camera model.' });
+      }
     } else {
       try {
         imagingPreflight = normalizeImagingPreflight(raw.imaging_preflight, applicableSceneCameraImagingModel);
@@ -1866,9 +1908,9 @@ function compileCompactPass(
     const relevant = changed.filter(id => id === '__projection__' || dependencies.has(id));
     return { stale: relevant.length > 0, changed_dependency_ids: relevant };
   };
-  const ownerByHypothesis = new Map(
-    owners.map(owner => [text(owner.hypothesis_id), owner]).filter(([key]) => !!key) as Array<[string, Record<string, unknown>]>
-  );
+  const { unique: ownerByHypothesis, ambiguous: ambiguousOwners } = indexPaintingLayerOwners(owners);
+  if (ambiguousOwners.size) violations.push(violation('next_operation', 'semantic_target_owner_ambiguous',
+    `Durable owner bindings are ambiguous: ${[...ambiguousOwners].join(', ')}. Reconcile ownership before mutating layers.`));
   const independentLayers = new Map<number, string>();
   for (const unit of sceneOwnershipPlan?.units ?? []) {
     if (unit.editability !== 'independent') continue;
@@ -1894,6 +1936,38 @@ function compileCompactPass(
   }
   const continuationOwner = ownerByHypothesis.get(text(rawLogicalLayer?.hypothesis_id) ?? '');
   const continuingOwner = !!continuationOwner && ['continue-logical-layer', 'adjust'].includes(plannedLogicalDecision ?? '');
+  // Resolve duplicated technical facts before deciding whether a fresh
+  // separation assessment is required. Keep the independent validators below.
+  const selectedOwnerId = text(rawLogicalLayer?.hypothesis_id);
+  const layerLifecycle: PaintingLayerLifecycle | undefined = selectedOwnerId && rawLogicalLayer
+    ? continuingOwner && !createStep && continuationOwner
+      ? { kind: 'continue', ownerId: selectedOwnerId, decision: plannedLogicalDecision as 'continue-logical-layer' | 'adjust',
+          layerId: continuationOwner.layer_id, durableName: continuationOwner.layer_name }
+      : createStep && ['create-new', 'temporary-hypothesis'].includes(plannedLogicalDecision ?? '')
+        ? { kind: 'create', ownerId: selectedOwnerId, decision: plannedLogicalDecision as 'create-new' | 'temporary-hypothesis',
+            defaultName: layerName, producerName: createArgs.name, createStepId: text(createStep.id) }
+        : undefined
+    : undefined;
+  const resolvedLayer = resolvePaintingLayerContract({
+    logical: rawLogicalLayer ?? raw.logical_layer,
+    separation: rawLayerSeparation ?? raw.layer_separation_check,
+    lifecycle: layerLifecycle,
+    rollbackFallback: continuingOwner ? continuationOwner?.rollback_value : undefined,
+    rollbackFallbackSource: 'durable',
+  });
+  if (!resolvedLayer.ok) {
+    violations.push(violation('next_operation', 'canonical_layer_contract_' + resolvedLayer.kind,
+      resolvedLayer.message, { path: 'next_pass.' + resolvedLayer.field }));
+  } else {
+    for (const field of ['layer_id', 'layer_name', 'rollback_value'] as const) {
+      if (rawLogicalLayer && rawLogicalLayer[field] === undefined && resolvedLayer.logical?.[field] !== undefined) {
+        normalizations.push({ code: field === 'layer_id' ? 'semantic_owner_target_inherited' : 'semantic_owner_fact_inherited',
+          message: `Resolved ${field} for ${selectedOwnerId ?? 'the selected layer'} from the canonical layer contract.` });
+      }
+    }
+    rawLogicalLayer = resolvedLayer.logical;
+    rawLayerSeparation = resolvedLayer.separation;
+  }
   const scaffoldIssue = sceneOwnershipPlan && continuingOwner && actionClass !== 'ROLLBACK'
     ? sceneScaffoldScopeIssue(sceneOwnershipPlan, text(rawLogicalLayer?.hypothesis_id) ?? '') : undefined;
   if (scaffoldIssue) violations.push(violation('next_operation', scaffoldIssue.code, scaffoldIssue.message, scaffoldIssue.details));
@@ -1903,10 +1977,13 @@ function compileCompactPass(
     && raw.cross_layer_correction === undefined
     && !['REPLACE', 'ERASE', 'ROLLBACK'].includes(actionClass)
     && text(continuationOwner.rollback_value)
-    && (rawLogicalLayer.rollback_value === undefined || rawLogicalLayer.rollback_value === continuationOwner.rollback_value)) {
+    && (() => {
+      const inherited = resolveLayerRollbackValue(undefined, undefined, continuationOwner.rollback_value);
+      return inherited.ok && rawLogicalLayer.rollback_value === inherited.value;
+    })()) {
     rawLayerSeparation = {
       change_kind: 'continuation', substantial: true,
-      rollback_value: continuationOwner.rollback_value,
+      rollback_value: rawLogicalLayer.rollback_value,
       independent_adjustment_expected: false,
       reasons: ['Continue the durable owner without creating a new rollback unit.'],
     };
@@ -1960,46 +2037,20 @@ function compileCompactPass(
   });
   const logicalLayer = rawLogicalLayer;
 
-  if (rawLogicalLayer && createStep && rawLogicalLayer.layer_name === undefined) {
-    rawLogicalLayer.layer_name = layerName;
-  }
-
   const ownerByLayerId = indexDurableOwnersByLayerId(owners);
   const logicalDecision = plannedLogicalDecision;
   const logicalHypothesisId = text(logicalLayer?.hypothesis_id);
   if (logicalLayer && logicalHypothesisId
     && ['continue-logical-layer', 'adjust'].includes(logicalDecision ?? '')) {
     const owner = ownerByHypothesis.get(logicalHypothesisId);
-    for (const field of ['hypothesis', 'rollback_value', 'physical_role', 'opacity_role'] as const) {
-      // A fresh explicit rollback assessment takes precedence over its saved value.
-      const hasFreshAssessment = field === 'rollback_value' && raw.layer_separation_check !== undefined
-        && rawLayerSeparation?.rollback_value !== undefined;
-      const source = hasFreshAssessment ? rawLayerSeparation?.rollback_value : owner?.[field];
+    for (const field of ['hypothesis', 'physical_role', 'opacity_role'] as const) {
+      const source = owner?.[field];
       if (logicalLayer[field] === undefined && owner && text(source)) {
         logicalLayer[field] = text(source);
         normalizations.push({
           code: 'semantic_owner_fact_inherited',
-          message: `Inherited ${field} from ${hasFreshAssessment ? 'the explicit layer separation assessment' : `durable owner ${logicalHypothesisId}`}.`,
+          message: `Inherited ${field} from durable owner ${logicalHypothesisId}.`,
         });
-      }
-    }
-    if (owner && rawLayerSeparation && rawLayerSeparation.rollback_value === undefined
-      && text(logicalLayer.rollback_value)) {
-      layerSeparationCheck.rollback_value = logicalLayer.rollback_value;
-    }
-    const ownerLayerId = Number(owner?.layer_id);
-    // The owner names its current target even after multi-layer migration.
-    // Historical member IDs alone cannot choose it; explicit IDs are not repaired.
-    if (Number.isSafeInteger(ownerLayerId) && ownerLayerId > 0) {
-      if (logicalLayer.layer_id === undefined) {
-        logicalLayer.layer_id = ownerLayerId;
-        normalizations.push({
-          code: 'semantic_owner_target_inherited',
-          message: `Inherited layer_id=${ownerLayerId} from durable owner ${logicalHypothesisId}; explicit action targets remain validated.`,
-        });
-      }
-      if (Number(logicalLayer.layer_id) === ownerLayerId && logicalLayer.layer_name === undefined && text(owner?.layer_name)) {
-        logicalLayer.layer_name = text(owner?.layer_name);
       }
     }
   }
@@ -2873,8 +2924,15 @@ function compileCompactPass(
         if (logicalLayer) logicalLayer.attention_binding = {
           hierarchy_revision: binding.hierarchyRevision, zone_id: binding.zoneId, dimensions: binding.dimensions,
         };
-        if (binding.hierarchyRevision !== perceptualHierarchy.revision
-          && attentionBindingStateByOwner.get(logicalHypothesisId)?.stale !== false) {
+        const savedBindingState = attentionBindingStateByOwner.get(logicalHypothesisId);
+        // Staleness is evaluated against the whole zone and ordering, not
+        // individual attention dimensions. Reuse only the exact revision/zone
+        // dependency result under the current hierarchy, never another binding.
+        const sameValidatedDependency = savedBindingState?.stale === false
+          && savedBindingState.binding_revision === binding.hierarchyRevision
+          && savedBindingState.zone_id === binding.zoneId
+          && savedBindingState.current_revision === perceptualHierarchy.revision;
+        if (binding.hierarchyRevision !== perceptualHierarchy.revision && !sameValidatedDependency) {
           violations.push(violation('next_operation', 'attention_binding_stale', `binding hierarchy revision is stale; ${correction}`));
         }
       } catch (error) {
@@ -3145,15 +3203,7 @@ function compileCompactPass(
         },
       );
       if (visualIntent && visualIntent !== roleSelection.visualIntent) {
-        if (canNormalizeConstructionMetadata) {
-          normalizations.push({
-            code: 'artistic_classification_derived_from_execution',
-            message: `Derived visual_intent=${roleSelection.visualIntent} from executable construction_role=${constructionRole}; Photoshop actions are unchanged.`,
-          });
-          visualIntent = roleSelection.visualIntent;
-        } else {
-          normalizations.push({ code: 'artistic_method_advisory', message: `Construction role ${constructionRole} suggests ${roleSelection.visualIntent}; authored intent ${visualIntent} is preserved.` });
-        }
+        normalizations.push({ code: 'artistic_method_advisory', message: `Construction role ${constructionRole} suggests ${roleSelection.visualIntent}; authored intent ${visualIntent} is preserved.` });
       }
       visualIntent ??= roleSelection.visualIntent;
       impactClass ??= roleImpactClass;
@@ -3210,6 +3260,9 @@ function compileCompactPass(
           avoidMethodIds: Array.isArray(raw.avoid_method_ids) ? raw.avoid_method_ids.map(text).filter(Boolean) as string[] : [],
           documentId: Number(documentId),
           runtimeRevision: UXP_BRIDGE_REVISION,
+          styleContract: art?.style_contract as OpenStyleContract | undefined,
+          styleChangeDomains: changeDomains,
+          styleMethodClass: methodClass,
         });
       } catch (error) {
         normalizations.push({ code: 'artistic_method_advisory', message: error instanceof Error ? error.message : String(error) });
@@ -3391,11 +3444,18 @@ function compileCompactPass(
     reviewProfile: visualReviewProfile,
   }));
   if (regionBounds && visualReviewProfile.require_region) {
+    const occupiedIds = new Set(actions.map(step => step.id));
+    const previewId = (base: string) => {
+      let id = base;
+      while (occupiedIds.has(id)) id += '_';
+      occupiedIds.add(id);
+      return id;
+    };
     const firstMutationIndex = actions.findIndex(step => VISUAL_MICROPLAN_MUTATION_TOOLS.has(text(step.tool) ?? ''));
     if (firstMutationIndex >= 0) {
       if (visualReviewProfile.require_before_after) {
         actions.splice(firstMutationIndex, 0, {
-          id: 'guard_before_preview',
+          id: previewId('guard_before_preview'),
           tool: 'photoshop_get_preview',
           args: {
             max_dimension_px: visualReviewProfile.whole_max_dimension_px,
@@ -3406,7 +3466,7 @@ function compileCompactPass(
         });
       }
       actions.push({
-        id: 'guard_after_preview',
+        id: previewId('guard_after_preview'),
         tool: 'photoshop_get_preview',
         args: {
           max_dimension_px: visualReviewProfile.whole_max_dimension_px,
@@ -3745,6 +3805,7 @@ export async function compileGuardCycle(
   let autoSplitCount = 0;
   let originalIntentFingerprint: string | undefined;
   let preservationSource: Record<string, unknown> | undefined;
+  let unmergedIntentActions: Array<Record<string, unknown>> | undefined;
   let compilerDeferredFromOperationId: string | undefined;
   let compiledAt: string | undefined;
   let validatedAt: string | undefined;
@@ -3918,7 +3979,8 @@ export async function compileGuardCycle(
       const intent = parsePaintingIntent(semantic?.pass ?? rawPaintingIntent);
       originalIntentFingerprint = paintingIntentFingerprint(intent);
       compilerDeferredFromOperationId = intent.deferred_from_operation_id;
-      const intentCompilation = compilePaintingIntentToNextPass(intent, store, options.projectionContext);
+      const intentCompilation = compilePaintingIntentToNextPass(intent, store, options.projectionContext, options.withoutIntentConsolidation);
+      unmergedIntentActions = intentCompilation.unmerged_actions;
       // The original intent has already been semantically translated into a
       // next_pass. Preserve the pre-technical contract for the final audit,
       // including across bounded compiler convergence and post-repair checks.
@@ -4147,7 +4209,33 @@ export async function compileGuardCycle(
     violations.push(...initialContractDefects);
   }
   initialViolationsForAccounting = uniqueViolations(violations);
-  if (sourceNextPass && initialNextViolations.length) {
+  const initialAuthored = input.painting_intent ?? input.next_pass;
+  const initialAuthoredPass = initialAuthored && typeof initialAuthored === 'object' && !Array.isArray(initialAuthored)
+    ? initialAuthored as Record<string, unknown> : undefined;
+  const initialRetryContext = initialAuthoredPass && Number.isSafeInteger(initialAuthoredPass.document_id)
+    ? store.compactPassContext?.(Number(initialAuthoredPass.document_id), options.projectionContext) : undefined;
+  const initialRetryWitness = initialAuthoredPass && initialRetryContext
+    ? semanticRetryWitness(initialAuthoredPass, initialNextViolations, initialRetryContext) : undefined;
+  const initialNoProgress = semanticRetryDecision(initialRetryWitness, initialRetryContext?.recent_semantic_retry_attempts) === 'no-progress';
+  // Attribute an edge rejection to consolidation only when the exact bound
+  // original actions pass the same edge validator and the merged actions fail it.
+  if (!initialNoProgress && !options.withoutIntentConsolidation && unmergedIntentActions && preservationSource
+      && Array.isArray(preservationSource.actions)) {
+    const before = collectCompactEdgeBindingViolations(preservationSource.edges, unmergedIntentActions).violations;
+    const after = collectCompactEdgeBindingViolations(preservationSource.edges, preservationSource.actions as Record<string, unknown>[]).violations;
+    if (!before.length && after.length && after.some(issue => initialNextViolations.some(actual => actual.code === issue.code))) {
+      const retry = await compileGuardCycle(input, store, registry, { ...options, withoutIntentConsolidation: true });
+      retry.normalizations.unshift({ code: 'consolidation_reverted',
+        message: 'One full preflight without consolidation: original bound actions retained; merged edge contract was rejected.' });
+      if (retry.rejection && initialRetryWitness) {
+        const body = rejectionBody(retry.rejection) ?? {};
+        retry.rejection = jsonResult({ ...body, semantic_retry: initialRetryWitness,
+          normalizations: retry.normalizations, consolidation_retry: 'failed-stop' }, true);
+      }
+      return retry;
+    }
+  }
+  if (sourceNextPass && initialNextViolations.length && !options.withoutIntentConsolidation && !initialNoProgress) {
     const repairStartedAt = Date.now();
     const documentId = Number(sourceNextPass.document_id);
     const context = Number.isSafeInteger(documentId) && documentId > 0
@@ -4279,17 +4367,6 @@ export async function compileGuardCycle(
         : violations.length ? 'rejected' : 'valid',
     };
   }
-  // Stop a technical rejection chain across calls even when its fingerprint changes.
-  // A valid correction is always allowed; this never creates replay/recovery authority.
-  if (sourceNextPass && violations.some(item => item.code === 'geometry_contract_invalid')) {
-    const context = store.compactPassContext?.(Number(sourceNextPass.document_id), options.projectionContext);
-    const previous = context?.recent_geometry_contract_attempts?.at(-1);
-    if (previous?.outcome === 'rejected' && previous.problem_id === sourceNextPass.problem_id
-        && previous.error_codes.includes('geometry_contract_invalid')) {
-      violations.push(violation('next_operation', 'geometry_contract_retry_exhausted',
-        'A corrected geometry contract is still invalid. Stop automatic resubmission and report this complete diagnostic as a pipeline blocker; do not read source or schemas during painting.'));
-    }
-  }
   if (preservationSource && nextOperation) {
     for (const lost of criticalPreservationFailures(preservationSource, nextOperation)) {
       violations.push(violation('next_operation', lost.code, lost.message, {
@@ -4298,6 +4375,41 @@ export async function compileGuardCycle(
     }
   }
   violations.push(...contractInvariantViolations(violations, registry));
+  if (options.withoutIntentConsolidation && violations.length) {
+    violations.push(violation('next_operation', 'consolidation_retry_failed',
+      'The one unmerged preflight also failed. Stop automatic correction; report the remaining exact diagnostics without requesting already supplied boundary or ownership facts.'));
+  }
+  // Only a rejected operation participates in the no-progress chain. A
+  // validated correction still goes through every ordinary Guard gate.
+  // Compare the authored facts, not the compiler-generated request id.
+  const authored = input.painting_intent ?? input.next_pass;
+  const authoredPass = authored && typeof authored === 'object' && !Array.isArray(authored)
+    ? authored as Record<string, unknown> : undefined;
+  const retryContext = authoredPass && Number.isSafeInteger(authoredPass.document_id)
+    ? initialRetryContext : undefined;
+  let retryWitness = !internalStateOnlyRevalidation && authoredPass && retryContext
+    ? semanticRetryWitness(authoredPass, uniqueViolations(violations), retryContext) : undefined;
+  let retryDecision = semanticRetryDecision(retryWitness, retryContext?.recent_semantic_retry_attempts);
+  if (!violations.length && !internalStateOnlyRevalidation && authoredPass && retryContext) {
+    const nativeRepeat = unresolvedNativeRetry(authoredPass, retryContext);
+    if (nativeRepeat) {
+      retryWitness = nativeRepeat;
+      retryDecision = 'no-progress';
+      violations.push(violation('next_operation', 'native_retry_no_progress',
+        'A previous exact non-execution has no demonstrated relevant correction. Stop automatic dispatch; resolve the original rejection before retrying.',
+        { cause_code: nativeRepeat.native_reason, path: 'next_pass.actions' }));
+    }
+  }
+  if (initialNoProgress) {
+    retryWitness = initialRetryWitness;
+    retryDecision = 'no-progress';
+  }
+  if (retryDecision === 'no-progress') {
+    violations.push(violation('next_operation',
+      violations.some(item => item.code === 'geometry_contract_invalid') ? 'geometry_contract_retry_exhausted' : 'semantic_retry_no_progress',
+      'The same rejection and its relevant authored/current facts have already been observed in this document, task, owner and action scope. No causal change was established. Stop automatic resubmission; retain the original diagnostic.',
+      { progress: 'none', original_error_codes: [...new Set(violations.map(item => item.code))] }));
+  }
   const unique = uniqueViolations(violations);
   const classifiedFinal = classifyViolations(unique);
   const key = (item: GuardCycleCompileViolation) => stableJson([item.scope, item.code, item.details?.path]);
@@ -4446,6 +4558,7 @@ export async function compileGuardCycle(
       cycle_fingerprint: cycleFingerprint,
       rejection_fingerprint: rejectionFingerprint,
       error_codes: errorCodes,
+      ...(retryWitness ? { semantic_retry: retryWitness, semantic_retry_decision: retryDecision } : {}),
       violations: publicViolations,
       contract_error_provenance: publicProvenance,
       validation_coverage: validationCoverage,
@@ -4481,12 +4594,12 @@ export async function compileGuardCycle(
         reconciliation: false,
       },
       canonical_next_operation: {
-        action: stopAutomaticRetry ? 'stop-and-report-pipeline-blocker' : 'correct-and-resubmit-cycle',
+        action: stopAutomaticRetry ? 'stop-and-report-pipeline-blocker' : errorCodes.includes('target_layer_missing') ? 'ask-target' : 'correct-and-resubmit-cycle',
         tool: typeof nextOperation?.tool === 'string' ? nextOperation.tool : null,
         replaces_rejection_fingerprint: rejectionFingerprint,
         requirement: stopAutomaticRetry
           ? 'Report the contract blocker; no unsupported automatic retry.'
-          : 'Correct listed fields together. Deferred dependent checks are identified in validation_coverage; their completion is not yet claimed.',
+          : errorCodes.includes('target_layer_missing') ? 'Ask once for an explicitly authorized replacement target. Do not select one yourself.' : 'Correct listed fields together. Deferred dependent checks are identified in validation_coverage; their completion is not yet claimed.',
       },
       compact_correction_recipe: {
         repeat_same_semantic_cycle: true,
@@ -4499,6 +4612,8 @@ export async function compileGuardCycle(
         field_correction_packet: fieldPacket,
         validation_coverage: validationCoverage,
         ...geometryRecipe,
+        ...(!stopAutomaticRetry && errorCodes.includes('target_layer_missing')
+          ? { repeat_same_semantic_cycle: false, first_response: 'ask-target-once' } : {}),
         ...(stopAutomaticRetry
           ? { repeat_same_semantic_cycle: false, first_response: 'stop-and-report-pipeline-blocker' } : {}),
         ...(currentTaskId ? { planner_task_id: currentTaskId } : {}),
@@ -4509,6 +4624,8 @@ export async function compileGuardCycle(
           ? 'Stop automatic resubmission and report the complete geometry contract diagnostic as a pipeline blocker. No Photoshop mutation was dispatched; no recovery, source reading or schema investigation is permitted during painting.'
           : stopAutomaticRetry
           ? 'A bounded compiler/systemic defect remains after local validation. Inspect only the returned diagnostics, apply a supported correction or report the exact blocker. Do not read source, tests, schemas or use shell/imports during painting. No Photoshop mutation was dispatched and no recovery/reconcile is required.'
+          : errorCodes.includes('target_layer_missing')
+            ? 'Ask the artist once which replacement target is authorized. Keep all protections; do not paint on the active or another layer by inference.'
           : semanticDecisionRequired
             ? 'Provide the named artistic or structural decision and resubmit the same semantic Guard cycle. This is not recovery: no Photoshop mutation was dispatched and no fresh state/preview read is required solely because of this rejection. Never read source, tests, schemas or use shell/imports during painting; if the corrected attempt remains unactionable, report the exact blocker.'
             : 'Apply the listed violations directly to the payload and resubmit the same semantic Guard cycle. Never read source, tests, schemas or use shell/imports during painting, including repeated/systemic rejection; report an unactionable blocker. The previous operation was not closed and no Photoshop mutation was dispatched.',

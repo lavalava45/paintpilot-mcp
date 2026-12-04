@@ -24,8 +24,17 @@ describe('canvas owner compiler/admission state-space property', () => {
       expect(conflict).toBeUndefined();
     }
   });
-  it('never accepts a foreign, missing or mixed physical target as a new owner receipt', () => {
-    for (const target of [undefined, 9, '$steps.foreign.details.layerId']) {
+  it('binds an omitted target only to the unique atomic producer, never a foreign or mixed target', () => {
+    const omitted: any = pass();
+    delete omitted.actions[1].args.regions[0].layer_id;
+    const bound = compileMinimalOwnerBootstrap(omitted);
+    expect(bound.derived).toBe(true);
+    expect((bound.pass.actions as any[])[1].args.regions[0].layer_id).toBe('$steps.layer.details.layerId');
+    expect(omitted.actions[1].args.regions[0].layer_id).toBeUndefined();
+    const noProducer = structuredClone(omitted);
+    noProducer.actions.shift();
+    expect(compileMinimalOwnerBootstrap(noProducer).derived).toBe(false);
+    for (const target of [9, '$steps.foreign.details.layerId']) {
       const input: any = pass(); input.actions[1].args.regions[0].layer_id = target;
       expect(compileMinimalOwnerBootstrap(input).derived).toBe(false);
     }

@@ -32,6 +32,20 @@ function violation(code: string, message = code, details?: Record<string, unknow
 }
 
 describe('preflight repair', () => {
+  it('routes actual cat-run correction families without deciding artwork or retrying native mutations', () => {
+    const violations = [
+      violation('geometry_dependency_missing'),
+      violation('construction_proportion_contract_required'),
+      violation('previous_observation_required'),
+      { scope: 'finalization' as const, code: 'previous_operation_finalization_invalid', message: 'Scaffold remains unresolved',
+        details: { cause_code: 'representation_fidelity_unresolved', path: 'previous_observation.target' } },
+    ];
+    expect(fieldCorrectionPacket(violations)).toMatchObject({ unaddressable_count: 0 });
+    expect(machineRepairRecipe(violations)).toMatchObject({ systemic_failure: false });
+    expect(fieldCorrectionPacket(violations).corrections).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'previous_observation.target', artistic_decision_required: true }),
+    ]));
+  });
   it('delivers a valid field route for required scene geometry instead of a false systemic blocker', () => {
     const packet = fieldCorrectionPacket([violation('scene_geometry_model_required',
       'Committed spatial owner requires a scene geometry model.')]);
@@ -137,6 +151,33 @@ describe('preflight repair', () => {
     const extra = omitRedundantConstructionLayerAction({ ...source,
       actions: [...source.actions, { tool: 'photoshop_paint_regions', args: { regions: [] } }] });
     expect(extra.repair).toBeUndefined();
+  });
+
+  it('uses the explicit logical display name when identifying a redundant construction layer', () => {
+    const source = { document_id: 42, construction: { part_id: 'tail', model: {
+      parts: [{ id: 'tail', role: 'Cat tail' }],
+    } }, logical_layer: { decision: 'create-new', hypothesis_id: 'tail', layer_name: '  Tail wash  ' },
+      actions: [{ tool: 'photoshop_create_layer', args: { name: 'Tail wash' } }] };
+    expect(omitRedundantConstructionLayerAction(source).repair?.normalizer).toBe('construction_owned_layer');
+    expect(omitRedundantConstructionLayerAction({ ...source, actions: [{ tool: 'photoshop_create_layer',
+      args: { name: 'Cat tail' } }] }).repair).toBeUndefined();
+    expect(omitRedundantConstructionLayerAction({ ...source, logical_layer: {
+      ...source.logical_layer, layer_name: ' ' } }).repair).toBeUndefined();
+    expect(omitRedundantConstructionLayerAction({ ...source, logical_layer: {
+      ...source.logical_layer, decision: 'continue-logical-layer' } }).repair).toBeUndefined();
+    expect(source.actions).toHaveLength(1);
+    for (const args of [{}, { name: 'Tail wash' }]) {
+      const request = { ...source, actions: [{ tool: 'photoshop_create_layer', args }] };
+      const existing = omitRedundantConstructionLayerAction(request, { logical_layer_owners: [{ hypothesis_id: 'tail', layer_id: 17 }] });
+      expect(existing.repair).toBeUndefined();
+      expect(existing.pass.actions).toEqual(request.actions);
+      for (const decision of ['continue-logical-layer', 'adjust']) {
+        const conflict = omitRedundantConstructionLayerAction({ ...request, logical_layer: { ...request.logical_layer, decision } });
+        expect(conflict.repair).toBeUndefined();
+        expect(conflict.pass.actions).toEqual(request.actions);
+      }
+      expect(omitRedundantConstructionLayerAction(request).repair?.normalizer).toBe('construction_owned_layer');
+    }
   });
 
   it('canonicalizes only a uniquely bound construction object alias, never a new or mixed owner', () => {
@@ -352,6 +393,33 @@ describe('preflight repair', () => {
     const admitted = (split.first_pass.actions as any[]).reduce((sum, action) =>
       sum + strokeExecutionBudget(action.args).auto_batches, 0);
     expect(admitted).toBeLessThanOrEqual(8);
+  });
+
+  it('splits the reported four tapered fur strokes with exact leading brush settings in both reviewed chunks', () => {
+    const preparation = { id: 'setup', tool: 'photoshop_set_brush', args: {
+      size: 5, hardness: 70, opacity: 72, flow: 85, spacing: 10, roundness: 100,
+      use_pressure_size: false, use_pressure_opacity: false, airbrush: false } };
+    const strokes = Array.from({length: 4}, (_, n) => ({
+      size: 5, opacity: 72, flow: 85, color: { red: 205, green: 191, blue: 169 },
+      dynamics: { size: [5, 1], opacity: [72, 28], steps: 10 },
+      points: [{x:352+n*16,y:751+n*20},{x:348+n*16,y:767+n*20},{x:341+n*16,y:783+n*20},{x:335+n*16,y:794+n*20}],
+    }));
+    const paint = { id: 'fur', tool: 'photoshop_paint_strokes', args: { layer_id: 9, strokes } };
+    const pass = { request_key: 'lusha-v4-tapered-fur-brush', logical_layer: {
+      decision: 'continue-logical-layer', hypothesis_id: 'fur', layer_id: 9 }, actions: [preparation, paint] };
+    const budget = strokeExecutionBudget(paint.args);
+    expect(budget.auto_batches).toBe(10);
+    const row = violation('stroke_batch_budget_exceeded', budget.message, budget);
+    const split = splitPassForBudget(pass, [row])!;
+    expect(split).toBeDefined();
+    const first = split.first_pass.actions as any[], deferred = split.deferred_pass.actions as any[];
+    expect(first[0]).toEqual(preparation);
+    expect(deferred[0]).toEqual(preparation);
+    expect([...first[1].args.strokes, ...deferred[1].args.strokes]).toEqual(strokes);
+    expect(strokeExecutionBudget(first[1].args).allowed).toBe(true);
+    expect(strokeExecutionBudget(deferred[1].args).allowed).toBe(true);
+    expect(splitPassForBudget({...pass,actions:[{tool:'photoshop_select_rectangle',args:{}},paint]},[row])).toBeUndefined();
+    expect(splitPassForBudget({...pass,actions:[preparation,{...paint,args:{...paint.args,strokes:strokes.map(({flow,...stroke})=>stroke)}}]},[row])).toBeUndefined();
   });
 
   it('refuses stroke splitting for foreign targets, new layers, destructive action, or untrusted budget', () => {

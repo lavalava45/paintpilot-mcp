@@ -121,7 +121,7 @@ it('revalidates the direct blur owner and focus through real SessionStore admiss
  expect(store.collectPreflightErrors({...request,imaging_preflight:{...imaging,revalidate_edge_detail:false}},{stateOnly:true}).join(' ')).toContain('imaging_preflight_conflict');
 });
 
-it('admits only the exact transparent glow owner at the final SessionStore dispatch gate without a camera',()=>{
+it('validates the explicit transparent glow contract at the final SessionStore dispatch gate without a camera',()=>{
  const dir=mkdtempSync(path.join(tmpdir(),'painterly-glow-admission-'));dirs.push(dir);
  const store=new SessionStore(dir);
  store.write({id:'glow-owner',sequence:1,created_at:new Date(1000).toISOString(),phase:'completed',failed:false,
@@ -135,8 +135,7 @@ it('admits only the exact transparent glow owner at the final SessionStore dispa
    args:{document_id:42,layer_id:7,radius:12},
    logical_layer:{...glowOwner,decision:'continue-logical-layer'},painterly_softening:painterly};
  expect(store.collectPreflightErrors(request,{stateOnly:true})).toEqual([]);
- expect(store.collectPreflightErrors({...request,painterly_softening:undefined},{stateOnly:true}).join(' '))
-   .toContain('imaging_preflight_camera_model_missing');
+ expect(store.collectPreflightErrors({...request,painterly_softening:undefined},{stateOnly:true})).toEqual([]);
  expect(store.collectPreflightErrors({...request,args:{...request.args,radius:60}},{stateOnly:true}).join(' '))
    .toContain('painterly_softening_radius_invalid');
  expect(store.collectPreflightErrors({...request,logical_layer:{...request.logical_layer,hypothesis_id:'other'}},{stateOnly:true}).join(' '))
@@ -196,5 +195,30 @@ it('revalidates prepared Gaussian filters through the same SessionStore imaging/
    args:{document_id:42,method_class:'filter',logical_layer:{...owner,decision:'continue-logical-layer'},steps:[{id:'selection',tool:'photoshop_select_rectangle',args:{}},{id:'blur',tool:'photoshop_apply_gaussian_blur',args:{layer_id:7,radius:10}}]},imaging_preflight:imaging};
  expect(store.collectPreflightErrors(request,{stateOnly:true})).toEqual([]);
  expect(store.collectPreflightErrors({...request,args:{...request.args,logical_layer:{...request.args.logical_layer,hypothesis_id:'figure'}}},{stateOnly:true}).join(' ')).toContain('semantic_mutation_target_owner_mismatch');
- expect(store.collectPreflightErrors({...request,imaging_preflight:undefined},{stateOnly:true}).join(' ')).toContain('imaging_preflight');
+ expect(store.collectPreflightErrors({...request,imaging_preflight:undefined},{stateOnly:true})).toEqual([]);
+});
+
+it.each(['simple_graphic','nontrivial_painting'])('admits ordinary direct and prepared blur without a camera in %s',profile=>{
+ const dir=mkdtempSync(path.join(tmpdir(),'ordinary-blur-admission-'));dirs.push(dir);const store=new SessionStore(dir);
+ store.updatePaintingState(42,current=>({...current,painting_profile:profile}));
+ vi.spyOn(store,'semanticLayerOwners').mockReturnValue([owner]);
+ const request={id:'ordinary-blur',problem_id:'soft-edge',tool:'photoshop_apply_gaussian_blur',summary:'Soften a painted edge',purpose:'Local 2D transition',stage:'FORM',scale:'small',args:{document_id:42,layer_id:7,radius:10},logical_layer:{...owner,decision:'continue-logical-layer'}};
+ expect(store.sceneCameraImagingModel(42)).toBeNull();
+ for(const tool of ['photoshop_apply_gaussian_blur','photoshop_apply_motion_blur','photoshop_apply_smart_blur']){
+  expect(store.collectPreflightErrors({...request,tool},{stateOnly:true})).toEqual([]);
+ }
+ const prepared={...request,tool:'photoshop_execute_visual_microplan',logical_layer:undefined,args:{document_id:42,method_class:'filter',logical_layer:request.logical_layer,steps:[{id:'select',tool:'photoshop_select_rectangle',args:{}},{id:'blur',tool:request.tool,args:request.args}]}};
+ expect(store.collectPreflightErrors(prepared,{stateOnly:true})).toEqual([]);
+ expect(store.collectPreflightErrors({...request,imaging_preflight:imaging},{stateOnly:true}).join(' ')).toContain('imaging_preflight_camera_model_missing');
+ expect(store.collectPreflightErrors({...request,logical_layer:{...request.logical_layer,hypothesis_id:'wrong'}},{stateOnly:true}).join(' ')).toContain('semantic_mutation_target_owner_mismatch');
+ vi.spyOn(store,'semanticLayerOwners').mockReturnValue([{...owner,camera_binding:{scene_camera_model_id:'camera'}}]);
+ expect(store.collectPreflightErrors(request,{stateOnly:true}).join(' ')).toContain('imaging_preflight_camera_model_missing');
+});
+
+it('does not silently drop explicitly supplied imaging evidence when the camera is absent',async()=>{
+ const ctx={scene_camera_imaging_model:undefined};
+ expect((await compile({imaging_preflight:undefined},ctx)).violations).toEqual([]);
+ expect((await compile({},ctx)).violations).toEqual(expect.arrayContaining([
+  expect.objectContaining({code:'imaging_preflight_camera_model_missing'}),
+ ]));
 });

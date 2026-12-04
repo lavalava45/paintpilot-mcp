@@ -5,6 +5,7 @@ import { ownerContextForPass, provisionalOwner } from './ownership-evidence.js';
 import { normalizeProblemLinks } from './problem-links.js';
 import { brushRoleMatchesScale } from './brush-scale-fit.js';
 import { omitRedundantConstructionLayerAction } from './preflight-repair.js';
+import { resolvePaintingLayerContract, layerCreationTarget, bindPaintingActionLayer, indexPaintingLayerOwners, physicalLayerId, type PaintingLayerLifecycle, type ResolvedPaintingLayer } from '../layer-contract-fields.js';
 import {
   PAINTING_INTENT_CONTRACT_FIELDS,
   normalizeGuardActionIds,
@@ -40,6 +41,7 @@ export interface NextPassCompileDiagnostic {
 
 export interface NextPassCompileResult {
   next_pass: Record<string, unknown>;
+  unmerged_actions?: Array<Record<string, unknown>>;
   diagnostics: NextPassCompileDiagnostic[];
   context: Record<string, unknown>;
   durable_state_injection_ms: number;
@@ -147,6 +149,7 @@ export const NEXT_PASS_CORRECTION_PATHS: Record<string, string> = {
   painting_intent_owner_conflict: 'painting_intent.target_owner_id',
   painting_intent_owner_missing: 'painting_intent.scene_ownership_plan',
   painting_intent_target_owner_required: 'painting_intent.target_owner_id',
+  painting_intent_target_protection_conflict: 'painting_intent.preserve',
 };
 
 export class NextPassCompilerError extends Error {
@@ -212,16 +215,15 @@ export function resolveTargetOwner(
   context: Record<string, unknown>
 ): Record<string, unknown> | undefined {
   if (!intent.target_owner_id) return undefined;
-  const matches = records(context.logical_layer_owners)
-    .filter(owner => text(owner.hypothesis_id) === intent.target_owner_id);
-  if (matches.length > 1) {
+  const { unique, ambiguous } = indexPaintingLayerOwners(context.logical_layer_owners);
+  if (ambiguous.has(intent.target_owner_id)) {
     throw new NextPassCompilerError(
       'painting_intent_owner_ambiguous',
       `Cannot compile PaintingIntent: semantic owner ${intent.target_owner_id} has multiple durable bindings.`,
-      { owner_id: intent.target_owner_id, matches: matches.length }
+      { owner_id: intent.target_owner_id }
     );
   }
-  return matches[0];
+  return unique.get(intent.target_owner_id);
 }
 
 function scenePlanOwner(
@@ -239,8 +241,7 @@ function scenePlanOwner(
 }
 
 export function resolvePhysicalLayer(owner: Record<string, unknown> | undefined): number | undefined {
-  const layerId = Number(owner?.layer_id);
-  return Number.isSafeInteger(layerId) && layerId > 0 ? layerId : undefined;
+  return physicalLayerId(owner?.layer_id);
 }
 
 export function resolveActionClass(action: PaintingIntentAction): 'ADD' | 'REPLACE' | 'ERASE' | 'ROLLBACK' {
@@ -334,6 +335,10 @@ export function resolveProtectionSet(
 ): number[] {
   const preserve = new Set(intent.preserve ?? []);
   const targetId = text(targetOwner?.hypothesis_id);
+  if (targetId && preserve.has(targetId) && intent.action !== 'rollback')
+    throw new NextPassCompilerError('painting_intent_target_protection_conflict',
+      'The explicitly selected owner is also explicitly protected. Preserve both declarations; resolve this actual conflict before painting.',
+      { path: 'painting_intent.preserve', owner_id: targetId });
   const owners = records(context.logical_layer_owners);
   const ids = owners
     .filter(owner => {
@@ -405,20 +410,40 @@ function mergeableActionCollectionKey(tool: string): string | undefined {
 }
 
 function stableComparableArgs(args: Record<string, unknown>, collectionKey: string): string {
-  const comparable = structuredClone(args);
-  delete comparable[collectionKey];
-  return JSON.stringify(comparable, Object.keys(comparable).sort());
+  // Exclude the geometry at the root before canonical serialization. The
+  // comparator never needs to traverse or clone the potentially large batch.
+  const comparable = Object.fromEntries(Object.keys(args)
+    .filter(key => key !== collectionKey)
+    .map(key => [key, args[key]]));
+  return canonicalComparable(comparable);
+}
+
+function canonicalComparable(value: unknown): string {
+  return JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
 }
 
 export function consolidateCompatibleActions(
   input: Array<Record<string, unknown>>
 ): Array<Record<string, unknown>> {
+  const referenced = new Set<string>();
+  const visit = (value: unknown): void => {
+    if (typeof value === 'string') {
+      const match = /^\$steps\.([^.]+)\./.exec(value);
+      if (match) referenced.add(match[1]!);
+    } else if (value && typeof value === 'object') {
+      for (const item of Object.values(value)) visit(item);
+    }
+  };
+  for (const action of input) visit(action.args);
+  const metadata = (action: Record<string, unknown>) =>
+    canonicalComparable(Object.fromEntries(Object.entries(action).filter(([key]) => key !== 'id' && key !== 'args')));
   const output: Array<Record<string, unknown>> = [];
   for (const action of input) {
     const tool = text(action.tool);
     const key = tool ? mergeableActionCollectionKey(tool) : undefined;
     const args = action.args && typeof action.args === 'object' && !Array.isArray(action.args)
-      ? structuredClone(action.args) as Record<string, unknown>
+      ? action.args as Record<string, unknown>
       : {};
     if (!tool || !key || !Array.isArray(args[key])) {
       output.push(structuredClone(action));
@@ -433,9 +458,18 @@ export function consolidateCompatibleActions(
     if (
       previous && previousTool === tool && previousArgs && Array.isArray(previousArgs[key])
       && sameMethod
+      && !referenced.has(String(previous.id)) && !referenced.has(String(action.id))
+      && metadata(previous) === metadata(action)
+      && canonicalComparable(previous.edge_boundary_ids) === canonicalComparable(action.edge_boundary_ids)
+      && previousArgs.replace_contents !== true && args.replace_contents !== true
+      && (previousArgs[key] as unknown[]).length + (args[key] as unknown[]).length <=
+        ({ regions: 32, strokes: 250, dabs: 5000 } as Record<string, number>)[key]
       && stableComparableArgs(previousArgs, key) === stableComparableArgs(args, key)
     ) {
-      previousArgs[key] = [...previousArgs[key] as unknown[], ...args[key] as unknown[]];
+      // The previous action already belongs exclusively to output. Copy only
+      // the newly appended geometry, retaining the accumulated array and its
+      // elements rather than cloning or reallocating them on every merge.
+      (previousArgs[key] as unknown[]).push(...structuredClone(args[key] as unknown[]));
       continue;
     }
     output.push(structuredClone(action));
@@ -443,47 +477,19 @@ export function consolidateCompatibleActions(
   return output;
 }
 
-const DIRECT_LAYER_TARGET_TOOLS = new Set([
-  'photoshop_paint_strokes',
-  'photoshop_paint_dabs',
-  'photoshop_fill_layer',
-  'photoshop_transform_layer',
-  'photoshop_set_layer_opacity',
-  'photoshop_delete_layer',
-]);
-
-function bindActionToLayer(action: Record<string, unknown>, layerId: number | undefined): Record<string, unknown> {
-  if (!layerId) return structuredClone(action);
-  const next = structuredClone(action);
-  const tool = text(next.tool);
-  const args = next.args && typeof next.args === 'object' && !Array.isArray(next.args)
-    ? next.args as Record<string, unknown>
-    : {};
-  if (tool && DIRECT_LAYER_TARGET_TOOLS.has(tool) && args.layer_id !== undefined && args.layer_id !== layerId) {
-    throw new NextPassCompilerError('painting_intent_foreign_layer_target',
-      `Action ${tool} targets layer ${String(args.layer_id)} instead of owner layer ${layerId}.`);
-  }
-  if (tool && DIRECT_LAYER_TARGET_TOOLS.has(tool) && args.layer_id === undefined) {
-    args.layer_id = layerId;
-  }
-  if (tool === 'photoshop_paint_regions' && Array.isArray(args.regions)) {
-    args.regions = args.regions.map(region => {
-      if (!region || typeof region !== 'object' || Array.isArray(region)) return region;
-      const nextRegion = { ...region as Record<string, unknown> };
-      if (nextRegion.layer_id !== undefined && nextRegion.layer_id !== layerId)
-        throw new NextPassCompilerError('painting_intent_foreign_layer_target',
-          `Paint region targets layer ${String(nextRegion.layer_id)} instead of owner layer ${layerId}.`);
-      nextRegion.layer_id ??= layerId;
-      return nextRegion;
-    });
-  }
-  next.args = args;
-  return next;
+function bindActionToLayer(action: Record<string, unknown>, target: number | string, index: number): Record<string, unknown> {
+  const bound = bindPaintingActionLayer(action, target);
+  if (bound.conflicts.length) throw new NextPassCompilerError('painting_intent_foreign_layer_target',
+    `Action ${String(action.tool)} targets a foreign layer instead of ${typeof target === 'string' ? 'its created physical layer ' : ''}${target}.`,
+    { path: `painting_intent.actions[${index}].${bound.conflicts[0]}` });
+  return bound.action;
 }
 
 export function compileIntentActions(
   intent: PaintingIntent,
-  owner: Record<string, unknown> | undefined
+  owner: Record<string, unknown> | undefined,
+  binding?: ResolvedPaintingLayer,
+  finish: (actions: Array<Record<string, unknown>>) => Array<Record<string, unknown>> = consolidateCompatibleActions
 ): Array<Record<string, unknown>> {
   if (!intent.actions?.length && (intent.construction || intent.painterly)) return [];
   if (!intent.actions?.length) {
@@ -493,9 +499,9 @@ export function compileIntentActions(
     );
   }
   const actions = normalizeGuardActionIds(intent.actions);
-  const layerId = resolvePhysicalLayer(owner);
+  const layerId = binding && binding.kind !== 'create' ? binding.target : resolvePhysicalLayer(owner);
   if (layerId) {
-    return consolidateCompatibleActions(actions.map(action => bindActionToLayer(action, layerId)));
+    return finish(actions.map((action, index) => bindActionToLayer(action, layerId, index)));
   }
 
   const createLayers = actions.filter(action => ['photoshop_create_layer', 'photoshop_source_bound_reflection'].includes(text(action.tool) ?? ''));
@@ -505,34 +511,14 @@ export function compileIntentActions(
   }
   const createLayer = createLayers[0];
   const createLayerId = text(createLayer?.id);
-  if (!createLayerId) return consolidateCompatibleActions(actions.map(action => structuredClone(action)));
-  const stepRef = `$steps.${createLayerId}.details.layerId`;
-  return consolidateCompatibleActions(actions.map(action => {
-    if (action === createLayer) return structuredClone(action);
-    const next = structuredClone(action);
-    const tool = text(next.tool);
-    const args = next.args && typeof next.args === 'object' && !Array.isArray(next.args)
-      ? next.args as Record<string, unknown>
-      : {};
-    if (tool && (DIRECT_LAYER_TARGET_TOOLS.has(tool) || tool === 'photoshop_paint_color_gradient')) {
-      if (args.layer_id !== undefined && args.layer_id !== stepRef)
-        throw new NextPassCompilerError('painting_intent_foreign_layer_target',
-          `New owner action ${tool} must target its created physical layer.`);
-      args.layer_id = stepRef;
-    }
-    if (tool === 'photoshop_paint_regions' && Array.isArray(args.regions)) {
-      args.regions = args.regions.map(region => {
-        if (!region || typeof region !== 'object' || Array.isArray(region)) return region;
-        const nextRegion = { ...region as Record<string, unknown> };
-        if (nextRegion.layer_id !== undefined && nextRegion.layer_id !== stepRef)
-          throw new NextPassCompilerError('painting_intent_foreign_layer_target',
-            'New owner paint region must target its created physical layer.');
-        nextRegion.layer_id ??= stepRef;
-        return nextRegion;
-      });
-    }
-    next.args = args;
-    return next;
+  if (!createLayerId) return finish(actions.map(action => structuredClone(action)));
+  const stepRef = binding?.kind === 'create' ? binding.target ?? layerCreationTarget(createLayerId) : layerCreationTarget(createLayerId);
+  return finish(actions.map((action, index) => {
+    if (action !== createLayer) return bindActionToLayer(action, stepRef, index);
+    const result = structuredClone(action);
+    if (binding?.kind === 'create' && binding.layerName && result.args && typeof result.args === 'object' && !Array.isArray(result.args))
+      (result.args as Record<string, unknown>).name = binding.layerName;
+    return result;
   }));
 }
 
@@ -556,16 +542,12 @@ function logicalLayerForIntent(
   if (!intent.target_owner_id) return undefined;
   if (owner) {
     const result: Record<string, unknown> = {
-      decision: intent.action === 'replace' || intent.action === 'erase' ? 'adjust' : 'continue-logical-layer',
-      hypothesis_id: intent.target_owner_id,
       hypothesis: text(owner.hypothesis) ?? text(plannedOwner?.role) ?? `Stable semantic owner ${intent.target_owner_id}`,
-      rollback_value: text(owner.rollback_value) ?? 'low',
       expected_independent_rollback: false,
       separation_reasons: ['PaintingIntent targets the existing durable semantic owner.'],
-      ...(resolvePhysicalLayer(owner) ? { layer_id: resolvePhysicalLayer(owner) } : {}),
     };
     for (const field of [
-      'layer_name', 'physical_role', 'opacity_role', 'construction_tier',
+      'physical_role', 'opacity_role', 'construction_tier',
       'parent_hypothesis_id', 'parent_construction_revision', 'negative_space',
       'causal_effect', 'surface_frame', 'geometry_binding', 'camera_binding',
       'attention_binding', 'depth_relations', 'binding_source_operation_id',
@@ -574,25 +556,18 @@ function logicalLayerForIntent(
     }
     return result;
   }
-  const layerAction = intent.actions?.find(action => ['photoshop_create_layer', 'photoshop_source_bound_reflection'].includes(text(action.tool) ?? ''));
-  const layerArgs = layerAction?.args && typeof layerAction.args === 'object' && !Array.isArray(layerAction.args)
-    ? layerAction.args as Record<string, unknown>
-    : undefined;
   return {
-    decision: 'create-new',
-    hypothesis_id: intent.target_owner_id,
     hypothesis: text(plannedOwner?.role) ?? intent.goal,
-    rollback_value: 'moderate',
     expected_independent_rollback: true,
     separation_reasons: ['PaintingIntent creates a predeclared independently editable semantic owner.'],
-    ...(text(layerArgs?.name) ? { layer_name: text(layerArgs?.name) } : {}),
   };
 }
 
 export function compilePaintingIntentToNextPass(
   intent: PaintingIntent,
   store: NextPassCompilerStore,
-  projectionContext?: unknown
+  projectionContext?: unknown,
+  withoutConsolidation = false
 ): NextPassCompileResult {
   const injectionStartedAt = Date.now();
   const durableContext = store.compactPassContext?.(intent.document_id, projectionContext) ?? {};
@@ -701,7 +676,7 @@ export function compilePaintingIntentToNextPass(
     effectiveIntent = binding.pass as unknown as PaintingIntent;
     context = ownerContextForPass(binding.pass, context);
   }
-  const constructionLayer = omitRedundantConstructionLayerAction(effectiveIntent);
+  const constructionLayer = omitRedundantConstructionLayerAction(effectiveIntent, context);
   if (constructionLayer.repair) {
     effectiveIntent = constructionLayer.pass;
     diagnostics.push({
@@ -714,7 +689,7 @@ export function compilePaintingIntentToNextPass(
     effectiveIntent.construction ? 'construction' : null, effectiveIntent.painterly ? 'painterly' : null].filter(Boolean);
   if (methods.length > 1) throw new NextPassCompilerError('painting_intent_execution_conflict',
     'Choose exactly one of actions, construction or painterly. Retain scene/ownership declarations in the same request; changing method must not discard them.');
-  if (effectiveIntent.logical_layer && effectiveIntent.logical_layer.hypothesis_id !== effectiveIntent.target_owner_id)
+  if (effectiveIntent.logical_layer?.hypothesis_id !== undefined && effectiveIntent.logical_layer.hypothesis_id !== effectiveIntent.target_owner_id)
     throw new NextPassCompilerError('painting_intent_owner_conflict',
       'logical_layer.hypothesis_id must match target_owner_id; do not retarget ownership when forwarding the declared logical layer.');
   // Before requiring predeclared ownership, compile a genuinely single new
@@ -754,12 +729,57 @@ export function compilePaintingIntentToNextPass(
 
   const stage = resolveIntentStage(effectiveIntent, context);
   const scale = resolveIntentScale(effectiveIntent, context);
-  const separation = resolveLayerSeparationContract(effectiveIntent, owner, plannedOwner);
-  const logicalLayer = logicalLayerForIntent(effectiveIntent, owner, plannedOwner);
+  const defaultSeparation = resolveLayerSeparationContract(effectiveIntent, owner, plannedOwner);
+  const defaultLogicalLayer = logicalLayerForIntent(effectiveIntent, owner, plannedOwner);
+  const explicitSeparation = effectiveIntent.layer_separation_check;
+  const explicitLogicalLayer = effectiveIntent.logical_layer;
+  const construction = effectiveIntent.construction;
+  const painterly = effectiveIntent.painterly;
+  const ownerId = effectiveIntent.target_owner_id;
+  const authoredDecision = explicitLogicalLayer?.decision;
+  const specialLifecycle = ['keep', 'discard', 'merge'].includes(String(authoredDecision));
+  const producer = normalizeGuardActionIds(effectiveIntent.actions ?? []).find(action => ['photoshop_create_layer', 'photoshop_source_bound_reflection'].includes(text(action.tool) ?? ''));
+  const producerName = (producer?.args as Record<string, unknown> | undefined)?.name;
+  const model = construction?.model as Record<string, unknown> | undefined;
+  const part = records(model?.parts).find(row => row.id === construction?.part_id);
+  if (ownerId && ((construction && construction.part_id !== ownerId) || (painterly && painterly.owner_id !== ownerId)))
+    throw new NextPassCompilerError('painting_intent_owner_conflict',
+      'The selected execution component must match target_owner_id.', { path: construction ? 'painting_intent.construction.part_id' : 'painting_intent.painterly.owner_id' });
+  const lifecycle: PaintingLayerLifecycle | undefined = ownerId && !specialLifecycle ? owner
+    ? { kind: construction ? 'reconstruct' : 'continue', ownerId,
+        decision: construction || painterly ? 'continue-logical-layer'
+          : authoredDecision === 'adjust' || authoredDecision === 'continue-logical-layer' ? authoredDecision
+            : effectiveIntent.action === 'replace' || effectiveIntent.action === 'erase' ? 'adjust' : 'continue-logical-layer',
+        layerId: owner.layer_id, durableName: owner.layer_name }
+    : { kind: 'create', ownerId, decision: !construction && authoredDecision === 'temporary-hypothesis' ? 'temporary-hypothesis' : 'create-new',
+        defaultName: construction ? part?.role : producer?.tool === 'photoshop_create_layer' ? `Pass ${effectiveIntent.request_key}` : undefined,
+        producerName: construction ? undefined : producerName, createStepId: text(producer?.id) }
+    : undefined;
+  // Typed generators retain the same mechanical defaults as their direct route.
+  // Their model-only name is resolved by construction once the model is loaded.
+  const layer = resolvePaintingLayerContract({
+    logical: explicitLogicalLayer, separation: explicitSeparation,
+    logicalDefaults: explicitLogicalLayer ? undefined : defaultLogicalLayer,
+    separationDefaults: explicitSeparation ? undefined : defaultSeparation,
+    lifecycle,
+    rollbackFallback: owner?.rollback_value ?? (construction ? owner ? 'moderate' : 'high'
+      : defaultSeparation?.rollback_value),
+    rollbackFallbackSource: owner?.rollback_value === undefined ? 'computed' : 'durable',
+  });
+  if (!layer.ok) throw new NextPassCompilerError(layer.field.endsWith('rollback_value') ? `painting_intent_rollback_value_${layer.kind}`
+    : `painting_intent_layer_contract_${layer.kind}`, layer.message, { path: `painting_intent.${layer.field}` });
+  const separation = layer.separation;
+  const logicalLayer = layer.logical;
   const material = resolveMaterialContract(effectiveIntent, context);
   const protectedLayerIds = resolveProtectionSet(effectiveIntent, context, owner);
   const verification = resolveVerificationProfile(effectiveIntent, scale);
-  const actions = compileIntentActions(effectiveIntent, owner);
+  let unmergedActions: Array<Record<string, unknown>> | undefined;
+  const actions = compileIntentActions(effectiveIntent, owner, layer.binding, bound => {
+    if (withoutConsolidation) return bound;
+    const merged = consolidateCompatibleActions(bound);
+    if (merged.length !== bound.length) unmergedActions = bound;
+    return merged;
+  });
   const correction = boundedCorrectionForIntent(effectiveIntent, context, scale);
   const criticCorrection = context.critic_correction as Record<string, any> | undefined;
   const explicitLinks = normalizeProblemLinks(effectiveIntent.addresses_problem_id, effectiveIntent.addresses_problem_ids);
@@ -832,21 +852,21 @@ export function compilePaintingIntentToNextPass(
     ...(separation ? { layer_separation_check: separation } : {}),
     ...(logicalLayer ? { logical_layer: logicalLayer } : {}),
     ...(protectedLayerIds.length ? { protected_layer_ids: protectedLayerIds } : {}),
-    ...(effectiveIntent.action === 'replace' || effectiveIntent.action === 'erase'
-      ? (resolvePhysicalLayer(owner) ? { replace_protected_layer_ids: [resolvePhysicalLayer(owner)] } : {})
-      : {}),
     significance_mode: verification.significance_mode,
     ...(effectiveIntent.addresses_primary_mismatch ? { addresses_primary_mismatch: true } : {}),
     ...(addressesProblemId ? { addresses_problem_id: addressesProblemId } : {}),
     ...(links.length ? { addresses_problem_ids: links } : {}),
     ...(changeDomains ? { change_domains: [...changeDomains] } : {}),
     ...(actions.length ? { actions } : {}),
-    ...Object.fromEntries(PAINTING_INTENT_CONTRACT_FIELDS.filter(key => effectiveIntent[key] !== undefined)
+    ...(effectiveIntent.edges !== undefined ? { edges: structuredClone(effectiveIntent.edges) } : {}),
+    ...Object.fromEntries(PAINTING_INTENT_CONTRACT_FIELDS.filter(key => key !== 'logical_layer'
+      && key !== 'layer_separation_check' && effectiveIntent[key] !== undefined)
       .map(key => [key, structuredClone(effectiveIntent[key])])),
   };
 
   return {
     next_pass: nextPass,
+    ...(unmergedActions ? { unmerged_actions: unmergedActions } : {}),
     diagnostics,
     context,
     durable_state_injection_ms: Date.now() - injectionStartedAt,

@@ -51,6 +51,18 @@ function registryWithRuntimePalette(): ToolRegistry {
 }
 
 describe('painting method capability map', () => {
+  it.each([
+    [{ construction_role: 'continuous-field', impact_class: 'construct' }, 'continuous-color-field'],
+    [{ construction_role: 'continuous-field', impact_class: 'construct', preferred_method_id: 'installed-brush-preset' }, 'installed-brush-preset'],
+    [{ construction_role: 'volumetric-soft-mass', impact_class: 'construct' }, 'installed-brush-preset'],
+  ] as const)('routes authored field/brush/volume choices without dispatching Photoshop: %j', async (args, expected) => {
+    const registry = registryWithRuntimePalette();
+    const select = createMethodPaletteTools(registry).find(tool => tool.tool.name === 'photoshop_select_painting_method')!;
+    const response = await select.handler(args);
+    expect(response.isError).not.toBe(true);
+    const payload = JSON.parse(response.content[0]!.type === 'text' ? response.content[0]!.text : '{}');
+    expect(payload.selection.selected.id).toBe(expected);
+  });
   it('keeps a uniform continuous field as an explicit fill instead of forcing a gradient', () => {
     const selected = selectPaintingConstructionMethod(registryWithRuntimePalette(), 'continuous-field', 'construct', [], {
       executionTools: ['photoshop_fill_layer'],
@@ -188,6 +200,10 @@ describe('painting method capability map', () => {
       visualIntent: 'continuous-field',
       selected: { id: 'continuous-color-field' },
     });
+    expect(payload.selection.selected.primaryTool).toBe('photoshop_paint_color_gradient');
+    expect(payload.selection.selected.limitations.join(' ')).toContain('cool-to-warm poster background');
+    expect(payload.selection.selected.limitations.join(' ')).toContain('visible handwork');
+    expect(payload.selection.selected.limitations.join(' ')).toContain('Do not generalize');
   });
 
   it('keeps verification expectations in the same authoritative intent-to-method map', () => {
@@ -287,6 +303,11 @@ describe('painting method capability map', () => {
 
     expect(painterly.selected.id).toBe('installed-brush-preset');
     expect(flat.selected.id).toBe('region-block-in');
+    expect(flat.fallbacks.some(method => method.id === 'hard-brush-line')).toBe(false);
+    for (const selection of [painterly, flat]) {
+      expect(selection.fallbacks.every(method => method.visualIntents.includes('mass')
+        && method.impactClasses.includes('construct'))).toBe(true);
+    }
   });
 
   it('irrelevant/unknown style evidence does not perturb default method ordering', () => {
@@ -299,6 +320,27 @@ describe('painting method capability map', () => {
     expect(selectPaintingMethod(registry, 'mass', 'construct', [], {
       stage: 'GLOBAL_BLOCK_IN', styleTraitEvidence: noEvidence,
     }).selected.id).toBe('installed-brush-preset');
+  });
+
+  it('does not promote an incompatible line method when all mass methods are excluded', () => {
+    const registry = registryWithRuntimePalette();
+    expect(() => selectPaintingMethod(registry, 'mass', 'construct', [
+      'installed-brush-preset', 'region-block-in',
+    ])).toThrow('No available method for visual_intent=mass, impact_class=construct');
+    expect(() => selectPaintingMethod(registry, 'directional-mass', 'construct', [
+      'installed-brush-preset',
+    ])).toThrow('No available method for visual_intent=directional-mass, impact_class=construct');
+  });
+
+  it('keeps explicit and automatic selection under the same intent/impact contract', () => {
+    const registry = registryWithRuntimePalette();
+    expect(() => selectPaintingMethod(registry, 'mass', 'construct', [], {
+      preferredMethodId: 'hard-brush-line',
+    })).toThrow('incompatible');
+    const selected = selectPaintingMethod(registry, 'mass', 'construct', ['installed-brush-preset']);
+    expect(selected.selected.id).toBe('region-block-in');
+    expect(selected.selected.visualIntents).toContain('mass');
+    expect(selected.fallbacks.every(method => method.visualIntents.includes('mass'))).toBe(true);
   });
 
   it('exposes capability and selection as read-only MCP tools', async () => {

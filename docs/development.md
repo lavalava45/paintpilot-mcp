@@ -26,7 +26,7 @@ the superseded October 9 COS schema synchronization investigation is retained
 ## 1. Build from source
 
 ```bash
-git clone <repository-url>
+git clone <repository-url> photoshop-mcp-digital-painting
 cd photoshop-mcp-digital-painting
 pnpm install --frozen-lockfile
 npm run build

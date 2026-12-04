@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { bindUniqueNewLayerStepTarget } from './technical-step-targets.js';
 import { strokeExecutionBudget } from '../../tools/painting-tools.js';
+import { bindPaintingActionLayer, resolveConstructionLayerName, resolveNewLayerName, resolvePaintingLayerContract, indexPaintingLayerOwners } from '../layer-contract-fields.js';
 
 export const VIOLATION_REPAIR_CLASSES = [
   'AUTO_NORMALIZE',
@@ -37,6 +38,7 @@ export interface ClassifiedViolation {
  * declaration; layer placement, mismatched names and other actions are decisions. */
 export function omitRedundantConstructionLayerAction<T extends Record<string, any>>(
   input: T,
+  context: Record<string, unknown> = {},
 ): { pass: T; repair?: StructuredRepairOperation } {
   const pass = structuredClone(input);
   const actions = Array.isArray(pass.actions) ? pass.actions : [];
@@ -54,8 +56,13 @@ export function omitRedundantConstructionLayerAction<T extends Record<string, an
   const part = Array.isArray(model?.parts)
     ? model.parts.find((item: any) => item?.id === construction.part_id) : undefined;
   // A supplied display name is safe to remove only when the generated layer
-  // will use exactly that name. Model-id-only construction has no local proof.
-  if (args.name !== undefined && (!declaredName || declaredName !== nonEmptyText(part?.role))) return { pass };
+  // will use exactly that name. A model-id-only request needs an explicit name.
+  const logical = pass.logical_layer as Record<string, unknown> | undefined;
+  const generatedName = resolveConstructionLayerName(logical?.layer_name, part?.role);
+  const existing = Array.isArray(context.logical_layer_owners) && context.logical_layer_owners.some(
+    owner => owner?.hypothesis_id === construction.part_id);
+  if (existing || ['continue-logical-layer', 'adjust'].includes(String(logical?.decision))) return { pass };
+  if (args.name !== undefined && (!declaredName || declaredName !== generatedName)) return { pass };
   delete pass.actions;
   return { pass, repair: {
     kind: 'normalize', path: 'next_pass.actions', normalizer: 'construction_owned_layer',
@@ -134,6 +141,9 @@ const SYSTEMIC_CODES = new Set([
   // A field explicitly accepted at the public boundary vanished inside our
   // compiler. This is NEVER an additional artistic decision to ask for.
   'contract_field_lost_during_compilation',
+  'semantic_retry_no_progress',
+  'native_retry_no_progress',
+  'consolidation_retry_failed',
   'scene_ownership_plan_state_invalid',
   'scene_geometry_model_state_invalid',
   'scene_lighting_color_model_state_invalid',
@@ -169,6 +179,8 @@ export function classifyViolation(violation: RepairableViolation): ViolationRepa
   if (violation.code === 'current_frame_review_stale'
     || (violation.code === 'previous_operation_finalization_invalid'
       && /current_frame_review_stale:/.test(violation.message))) return 'SYSTEMIC_FAILURE';
+  if (violation.code === 'previous_operation_finalization_invalid'
+    && violation.details?.cause_code === 'representation_fidelity_unresolved') return 'MODEL_SEMANTIC_DECISION';
   if (['current_frame_review_conflict', 'current_frame_review_required'].includes(violation.code)) return 'CONTRACT_CORRECTION';
   if (SYSTEMIC_CODES.has(violation.code) || /_state_invalid$/.test(violation.code)) return 'SYSTEMIC_FAILURE';
   if (SPLIT_CODES.has(violation.code)) return 'SPLIT_DEFER';
@@ -211,6 +223,9 @@ export function fieldCorrectionPacket(violations: RepairableViolation[]) {
     component_space_conflict: 'next_pass.logical_layer.component_space',
     component_space_owner_conflict: 'next_pass.logical_layer',
     geometry_binding_required: 'next_pass.logical_layer.geometry_binding',
+    geometry_dependency_missing: 'next_pass.logical_layer.geometry_binding',
+    construction_proportion_contract_required: 'next_pass.construction.model',
+    previous_observation_required: 'previous_observation',
     scene_geometry_model_required: 'next_pass.scene_geometry_model',
     scene_geometry_opt_out_unauthorized: 'next_pass.scene_geometry_model',
     construction_role_intent_mismatch: 'next_pass.visual_intent',
@@ -258,12 +273,7 @@ function nonEmptyText(value: unknown): string | undefined {
 }
 
 function ownerMap(context: Record<string, unknown>): Map<string, Record<string, unknown>> {
-  const rows = Array.isArray(context.logical_layer_owners)
-    ? context.logical_layer_owners as Array<Record<string, unknown>>
-    : [];
-  return new Map(rows
-    .map(owner => [nonEmptyText(owner.hypothesis_id), owner] as const)
-    .filter((entry): entry is readonly [string, Record<string, unknown>] => !!entry[0]));
+  return indexPaintingLayerOwners(context.logical_layer_owners).unique;
 }
 
 function patchKnownOwner(
@@ -281,8 +291,12 @@ function patchKnownOwner(
   const ownerId = nonEmptyText(logicalLayer.hypothesis_id);
   const owner = ownerId ? ownerMap(context).get(ownerId) : undefined;
   if (!owner) return;
-  const authoritativeLayerId = Number(owner.layer_id);
-  if (logicalLayer.layer_id === undefined && Number.isSafeInteger(authoritativeLayerId) && authoritativeLayerId > 0) {
+  const layer = resolvePaintingLayerContract({ logical: logicalLayer,
+    lifecycle: { kind: 'continue', ownerId: ownerId!, decision: logicalLayer.decision as 'continue-logical-layer' | 'adjust',
+      layerId: owner.layer_id, durableName: owner.layer_name } });
+  if (!layer.ok || !layer.binding || layer.binding.kind === 'create') return;
+  const authoritativeLayerId = layer.binding.layerId;
+  if (logicalLayer.layer_id === undefined) {
     logicalLayer.layer_id = authoritativeLayerId;
     repairs.push({
       kind: 'inject_from_context',
@@ -291,47 +305,19 @@ function patchKnownOwner(
       reason: 'The current physical layer for this durable semantic owner is unique.',
     });
   }
-  if (Number.isSafeInteger(authoritativeLayerId) && authoritativeLayerId > 0 && Array.isArray(pass.actions)) {
+  if (Array.isArray(pass.actions)) {
     pass.actions = pass.actions.map((action, actionIndex) => {
       if (!action || typeof action !== 'object' || Array.isArray(action)) return action;
-      const nextAction = structuredClone(action) as Record<string, unknown>;
-      const tool = nonEmptyText(nextAction.tool);
-      const args = nextAction.args && typeof nextAction.args === 'object' && !Array.isArray(nextAction.args)
-        ? nextAction.args as Record<string, unknown>
-        : undefined;
-      if (!args) return nextAction;
-      if (
-        ['photoshop_move_layer', 'photoshop_rotate_layer', 'photoshop_scale_layer',
-          'photoshop_paint_strokes', 'photoshop_paint_dabs', 'photoshop_fill_layer',
-          'photoshop_transform_layer', 'photoshop_set_layer_opacity', 'photoshop_delete_layer'].includes(tool ?? '')
-        && args.layer_id === undefined
-      ) {
-        args.layer_id = authoritativeLayerId;
-        repairs.push({
-          kind: 'inject_from_context',
-          path: `next_pass.actions[${actionIndex}].args.layer_id`,
-          source: `owner:${ownerId}.current_layer_id`,
-          reason: 'The action targets the uniquely bound semantic owner and omitted its physical layer id.',
-        });
-      }
-      if (tool === 'photoshop_paint_regions' && Array.isArray(args.regions)) {
-        args.regions = args.regions.map((region, regionIndex) => {
-          if (!region || typeof region !== 'object' || Array.isArray(region)) return region;
-          const nextRegion = { ...region as Record<string, unknown> };
-          if (nextRegion.layer_id === undefined) {
-            nextRegion.layer_id = authoritativeLayerId;
-            repairs.push({
-              kind: 'inject_from_context',
-              path: `next_pass.actions[${actionIndex}].args.regions[${regionIndex}].layer_id`,
-              source: `owner:${ownerId}.current_layer_id`,
-              reason: 'The region targets the uniquely bound semantic owner and omitted its physical layer id.',
-            });
-          }
-          return nextRegion;
-        });
-      }
-      nextAction.args = args;
-      return nextAction;
+      // Explicit historical targets remain untouched; the separate cross-layer
+      // envelope validation determines whether they may actually execute.
+      const bound = bindPaintingActionLayer(action, authoritativeLayerId,
+        Array.isArray(owner.physical_layer_ids) ? owner.physical_layer_ids : []);
+      for (const path of bound.injected) repairs.push({
+        kind: 'inject_from_context', path: `next_pass.actions[${actionIndex}].${path}`,
+        source: `owner:${ownerId}.current_layer_id`,
+        reason: 'The action targets the uniquely bound semantic owner and omitted its physical layer id.',
+      });
+      return bound.action;
     });
   }
   for (const field of ['geometry_binding', 'camera_binding', 'attention_binding', 'surface_frame'] as const) {
@@ -354,7 +340,7 @@ export function prepareTechnicalPassBindings(
   rawPass: Record<string, unknown>,
   context: Record<string, unknown>,
 ): { pass: Record<string, unknown>; repairs: StructuredRepairOperation[]; issues: Array<{ path: string; message: string }> } {
-  const redundant = omitRedundantConstructionLayerAction(rawPass);
+  const redundant = omitRedundantConstructionLayerAction(rawPass, context);
   const pass = redundant.pass;
   const repairs: StructuredRepairOperation[] = redundant.repair ? [redundant.repair] : [];
   const issues: Array<{ path: string; message: string }> = [];
@@ -364,6 +350,9 @@ export function prepareTechnicalPassBindings(
   const actions = Array.isArray(pass.actions) ? pass.actions as Array<Record<string, unknown>> : [];
   const ownerId = nonEmptyText(logical?.hypothesis_id);
   const owner = ownerId ? ownerMap(context).get(ownerId) : undefined;
+  if (ownerId && Array.isArray(context.logical_layer_owners)
+    && context.logical_layer_owners.filter(row => row?.hypothesis_id === ownerId).length > 1)
+    issues.push({ path: 'next_pass.logical_layer.hypothesis_id', message: `Owner ${ownerId} has multiple durable bindings; no physical layer can be selected implicitly.` });
   // A declared canvas field rendered only by fill/gradient has an unambiguous
   // mechanism. Repair obsolete construction labels, never commands, targets,
   // colors or real spatial bindings. A durable world owner is never relabelled.
@@ -449,28 +438,29 @@ export function prepareTechnicalPassBindings(
       logical = pass.logical_layer as Record<string, unknown>;
     }
   }
-  // The semantic layer declaration is authoritative for the display name of
-  // the very same newly created layer. This is not an ownership/target change.
-  // An explicit rename of an existing durable owner remains outside this path.
+  // Two explicit names for one producer must agree. Only absent duplicates
+  // or equivalent spellings can be normalized; no explicit rename is inferred.
   if (logical && ['create-new', 'temporary-hypothesis'].includes(nonEmptyText(logical.decision) ?? '')) {
-    const create = actions.find(action => action?.tool === 'photoshop_create_layer');
+    const producers = actions.filter(action => ['photoshop_create_layer', 'photoshop_source_bound_reflection'].includes(String(action?.tool)));
+    const create = producers.length === 1 ? producers[0] : undefined;
     const args = create?.args && typeof create.args === 'object' && !Array.isArray(create.args)
       ? create.args as Record<string, unknown> : undefined;
-    const logicalName = nonEmptyText(logical.layer_name);
-    const actionName = nonEmptyText(args?.name);
-    if (logicalName && actionName && logicalName !== actionName) {
-      args!.name = logicalName;
-      repairs.push({ kind: 'normalize', path: 'next_pass.actions[].args.name',
-        source: 'next_pass.logical_layer.layer_name',
-        reason: `Synchronized new-layer display name ${JSON.stringify(actionName)} to the explicitly declared semantic layer name ${JSON.stringify(logicalName)}; no owner or Photoshop layer id changes.` });
-    } else if (args && logicalName && !actionName) {
-      args.name = logicalName;
-      repairs.push({ kind: 'inject_from_context', path: 'next_pass.actions[].args.name',
-        source: 'next_pass.logical_layer.layer_name', reason: 'One explicitly named new semantic layer.' });
-    } else if (actionName && !logicalName) {
-      logical.layer_name = actionName;
-      repairs.push({ kind: 'inject_from_context', path: 'next_pass.logical_layer.layer_name',
-        source: 'next_pass.actions[].args.name', reason: 'One explicitly named new semantic layer.' });
+    if (create && args) {
+      const requestKey = nonEmptyText(pass.request_key);
+      const name = resolveNewLayerName(logical.layer_name, args.name,
+        create.tool === 'photoshop_create_layer' && nonEmptyText(logical.hypothesis_id) && requestKey ? `Pass ${requestKey}` : undefined);
+      if (!name.ok) issues.push({ path: 'next_pass.' + name.field.replace('actions[]', `actions[${actions.indexOf(create)}]`), message: name.message });
+      else if (name.name) {
+        for (const [target, key, path, source] of [
+          [logical, 'layer_name', 'next_pass.logical_layer.layer_name', 'next_pass.actions[].args.name'],
+          [args, 'name', 'next_pass.actions[].args.name', 'next_pass.logical_layer.layer_name'],
+        ] as const) {
+          if (target[key] === name.name) continue;
+          repairs.push({ kind: target[key] === undefined ? 'inject_from_context' : 'normalize',
+            path, source, reason: 'Project the single resolved new-layer name without changing ownership.' });
+          target[key] = name.name;
+        }
+      }
     }
   }
   // Technical model identities are uniquely known from the pinned pass or its
@@ -718,36 +708,49 @@ export function splitPassForBudget(
   if (nonEmptyText(logicalLayer?.decision) === 'create-new' || nonEmptyText(logicalLayer?.decision) === 'temporary-hypothesis') {
     return undefined;
   }
-  if (!actions.every(action => VISUAL_MUTATION_TOOLS.has(nonEmptyText(action.tool) ?? ''))) return undefined;
   if (actions.some(action => containsStepReference(action.args))) return undefined;
-  const toolSet = new Set(actions.map(action => nonEmptyText(action.tool)).filter(Boolean));
-  if (toolSet.size !== 1) return undefined;
-
   // A single paint_strokes action can expand to more than eight native AUTO
   // batches even though the visual mutation count is only one.
   const strokeOverflow = violations.find(item => item.code === 'stroke_batch_budget_exceeded');
-  if (strokeOverflow && toolSet.has('photoshop_paint_strokes')) {
+  const hasBrushPreparation = actions[0]?.tool === 'photoshop_set_brush';
+  const preparation = hasBrushPreparation ? actions.slice(0, 1) : [];
+  const strokeActions = actions.slice(preparation.length);
+  if (strokeOverflow && strokeActions.length && strokeActions.every(action => action.tool === 'photoshop_paint_strokes')) {
+    // Repeat only the original leading brush settings; no selections, layer
+    // creation, preset changes or other dependent setup may be cloned.
+    // Explicit per-mark size/opacity/flow/color avoid inheriting a changed
+    // brush/color from the preceding chunk at the new review boundary.
+    if (hasBrushPreparation && !strokeActions.every(action => {
+      const strokes = (action.args as Record<string, unknown> | undefined)?.strokes;
+      return Array.isArray(strokes) && strokes.length > 0 && strokes.every(stroke =>
+        stroke && String(stroke.tool ?? 'BRUSH').toUpperCase() === 'BRUSH'
+        && ['size', 'opacity', 'flow'].every(key => typeof stroke[key] === 'number' && Number.isFinite(stroke[key]))
+        && stroke.color && ['red', 'green', 'blue'].every(key => typeof stroke.color[key] === 'number'));
+    })) return undefined;
     const maxBatches = Number(strokeOverflow.details?.max_auto_batches);
     const ownerLayerId = logicalLayer?.layer_id;
     if (!Number.isSafeInteger(maxBatches) || maxBatches < 1 || maxBatches > 8
       || !['continue-logical-layer', 'adjust'].includes(nonEmptyText(logicalLayer?.decision) ?? '')
       || !Number.isSafeInteger(ownerLayerId) || Number(ownerLayerId) <= 0
-      || actions.some(action => (action.args as Record<string, unknown> | undefined)?.layer_id !== ownerLayerId))
+      || strokeActions.some(action => (action.args as Record<string, unknown> | undefined)?.layer_id !== ownerLayerId))
       return undefined;
-    const split = splitStrokeActionsAtBudget(actions, maxBatches);
+    const split = splitStrokeActionsAtBudget(strokeActions, maxBatches);
     const requestKey = nonEmptyText(rawPass.request_key);
     if (!split || !requestKey) return undefined;
     const firstPass = structuredClone(rawPass);
-    firstPass.actions = split.first;
+    firstPass.actions = [...structuredClone(preparation), ...split.first];
     const deferredPass = structuredClone(rawPass);
-    deferredPass.request_key = deferredRequestKey(requestKey, split.deferred);
-    deferredPass.actions = split.deferred;
+    deferredPass.actions = [...structuredClone(preparation), ...split.deferred];
+    deferredPass.request_key = deferredRequestKey(requestKey, deferredPass.actions as Array<Record<string, unknown>>);
     return { first_pass: firstPass, deferred_pass: deferredPass, repair: {
       kind: 'split_defer', path: 'next_pass.actions',
       source: `native_stroke_batch_budget:${maxBatches}`,
       reason: 'Split at original stroke boundaries without changing brush parameters, dynamics or owner; retain the suffix for a separate pass after visual review.',
     } };
   }
+  if (!actions.every(action => VISUAL_MUTATION_TOOLS.has(nonEmptyText(action.tool) ?? ''))) return undefined;
+  const toolSet = new Set(actions.map(action => nonEmptyText(action.tool)).filter(Boolean));
+  if (toolSet.size !== 1) return undefined;
   if (!allowed || actions.length <= allowed) return undefined;
 
   const firstActions = actions.slice(0, allowed).map(action => structuredClone(action));

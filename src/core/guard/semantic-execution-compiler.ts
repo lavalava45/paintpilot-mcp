@@ -3,14 +3,14 @@ import { provisionalOwner } from './ownership-evidence.js';
 import { VISUAL_MICROPLAN_MUTATION_TOOLS } from '../visual-microplan.js';
 import { compileVisualMicroPlan } from '../visual-microplan-compiler.js';
 import type { StructuredRepairOperation } from './preflight-repair.js';
+import { indexPaintingLayerOwners, physicalLayerId, resolvePaintingLayerContract } from '../layer-contract-fields.js';
 
 type RecordValue = Record<string, unknown>;
 const record = (item: unknown): RecordValue | undefined =>
   item && typeof item === 'object' && !Array.isArray(item) ? item as RecordValue : undefined;
 const nonempty = (item: unknown): string | undefined =>
   typeof item === 'string' && item.trim() ? item.trim() : undefined;
-const validLayer = (item: unknown): number | undefined =>
-  typeof item === 'number' && Number.isSafeInteger(item) && item > 0 ? item : undefined;
+const validLayer = physicalLayerId;
 
 export interface SemanticExecutionIssue {
   code: 'semantic_execution_owner_ambiguous' | 'semantic_execution_owner_conflict'
@@ -65,14 +65,14 @@ export function compileSemanticOwnership(
   const durableOwnerRows: unknown = context[spec.durableOwners];
   const owners: RecordValue[] = Array.isArray(durableOwnerRows)
     ? durableOwnerRows.filter((entry: unknown): entry is RecordValue => !!record(entry)) : [];
-  const matches = owners.filter(entry => entry[spec.durableId] === requested);
-  if (matches.length > 1) {
+  const { unique, ambiguous } = indexPaintingLayerOwners(owners);
+  if (ambiguous.has(requested)) {
     issues.push({ code: 'semantic_execution_owner_ambiguous', path: 'target_owner_id',
       message: `More than one durable owner matches ${requested}; there is no single authorized layer.` });
     return { pass, issues, repairs };
   }
-  if (matches.length !== 1) return { pass, issues, repairs };
-  const owner = matches[0]!;
+  const owner = unique.get(requested);
+  if (!owner) return { pass, issues, repairs };
   const layer = validLayer(owner[spec.physicalTarget]);
   if (!layer) return { pass, issues, repairs };
   if (owners.some(entry => entry[spec.durableId] !== requested
@@ -112,21 +112,23 @@ export function compileSemanticOwnership(
   if (creates || pass.cross_layer_correction !== undefined || pass.restore_anchor_operation_id !== undefined) {
     return { pass, issues, repairs };
   }
+  if (!logical || spec.continuationDecisions.includes(logical.decision as never)) {
+    const resolved = resolvePaintingLayerContract({ logical, separation: pass.layer_separation_check,
+      lifecycle: { kind: 'continue', ownerId: requested,
+        decision: (logical?.decision ?? 'continue-logical-layer') as 'continue-logical-layer' | 'adjust', layerId: layer } });
+    if (!resolved.ok) {
+      issues.push({ code: 'semantic_execution_owner_conflict', path: resolved.field, message: resolved.message });
+      return { pass, issues, repairs };
+    }
+    pass.logical_layer = resolved.logical;
+    if (resolved.separation !== undefined) pass.layer_separation_check = resolved.separation;
+  }
   if (!logical) {
-    pass.logical_layer = {
-      decision: 'continue-logical-layer', hypothesis_id: requested, layer_id: layer,
-    };
     repairs.push({ kind: 'inject_from_context', path: 'next_pass.logical_layer',
       source: `durable_owner:${requested}`,
       reason: 'Selected owner has exactly one current durable physical layer; no artistic decision was inferred.' });
   } else if (spec.continuationDecisions.includes(logical.decision as never)) {
-    if (logical.layer_id !== undefined && logical.layer_id !== layer) {
-      issues.push({ code: 'semantic_execution_owner_conflict', path: 'logical_layer.layer_id',
-        message: `Authored layer ${String(logical.layer_id)} conflicts with the current durable layer ${layer} of ${requested}.` });
-      return { pass, issues, repairs };
-    }
     if (logical.layer_id === undefined) {
-      logical.layer_id = layer;
       repairs.push({ kind: 'inject_from_context', path: 'next_pass.logical_layer.layer_id',
         source: `durable_owner:${requested}.layer_id`,
         reason: 'Inherited an exact durable physical layer binding, without overwriting the selected owner.' });

@@ -84,6 +84,7 @@ describe('photoshop_get_preview focus bundle', () => {
     const meta = JSON.parse((text as { text: string }).text);
     expect(meta.sha256).toBe(createHash('sha256').update(wholeMaterialized).digest('hex'));
     expect(meta).toMatchObject({
+      capture_spec: { max_dimension_px: 1000, quality: 8 },
       canvas_width: 16,
       canvas_height: 12,
       scale_x: 0.5,

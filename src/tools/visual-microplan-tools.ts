@@ -34,6 +34,7 @@ import {
   VISUAL_MICROPLAN_VERDICTS,
   VISUAL_MICROPLAN_MAX_MUTATIONS,
   VISUAL_MICROPLAN_MUTATION_TOOLS,
+  protectedLayerTargetError,
   type PreviousPreviewVerdict,
   type VisualMicroPlan,
   type VisualMicroPlanStep,
@@ -1046,6 +1047,7 @@ function protectedMutationError(
     mutationStep.tool === 'photoshop_paint_stamp_instances' ||
     mutationStep.tool === 'photoshop_fill_layer' ||
     mutationStep.tool === 'photoshop_paint_color_gradient' ||
+    mutationStep.tool === 'photoshop_apply_gaussian_blur' ||
     mutationStep.tool === 'photoshop_create_layer_mask'
   ) {
     const layerId = positiveLayerId(mutationArgs.layer_id);
@@ -1055,11 +1057,9 @@ function protectedMutationError(
     targets = [layerId];
   }
 
-  const replaceable = new Set(plan.replaceProtectedLayerIds);
   for (const target of targets) {
-    if (plan.protectedLayerIds.includes(target) && !replaceable.has(target)) {
-      return `mutation targets protected layer ${target}; use a different target layer or explicitly declare replace_protected_layer_ids with action_class=REPLACE/ERASE`;
-    }
+    const error = protectedLayerTargetError(target, plan.protectedLayerIds, plan.replaceProtectedLayerIds);
+    if (error) return error;
   }
   return null;
 }

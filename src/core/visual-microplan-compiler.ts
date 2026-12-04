@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { VISUAL_MICROPLAN_MUTATION_TOOLS } from './visual-microplan.js';
+import { layerCreationTarget, bindPaintingActionLayer } from './layer-contract-fields.js';
 
 export const VISUAL_MICROPLAN_STAGES = [
   'RECOGNITION_BLOCK_IN',
@@ -76,7 +77,7 @@ export function compileVisualMicroPlan(input: Record<string, unknown>): Record<s
   const creates = steps.filter(step => step?.tool === 'photoshop_create_layer');
   const create = creates.length === 1 ? creates[0] : undefined;
   const createTarget = layer && ['create-new', 'temporary-hypothesis'].includes(String(layer.decision))
-    && typeof create?.id === 'string' ? `$steps.${create.id}.details.layerId` : undefined;
+    && typeof create?.id === 'string' ? layerCreationTarget(create.id) : undefined;
   for (const step of steps) {
     if (!step || typeof step !== 'object' || Array.isArray(step)) continue;
     if (step.tool === 'photoshop_paint_regions' && step.method_id === 'region-fill-closed-contours') {
@@ -84,16 +85,9 @@ export function compileVisualMicroPlan(input: Record<string, unknown>): Record<s
     }
     const payload = step.args;
     if (!createTarget || !payload || typeof payload !== 'object' || Array.isArray(payload)) continue;
-    const nested = payload as Record<string, unknown>;
-    if (step.tool === 'photoshop_paint_regions' && Array.isArray(nested.regions)) {
-      for (const region of nested.regions) {
-        if (region && typeof region === 'object' && !Array.isArray(region) && region.layer_id === undefined) {
-          region.layer_id = createTarget;
-        }
-      }
-    } else if (['photoshop_paint_strokes', 'photoshop_paint_dabs', 'photoshop_fill_layer'].includes(String(step.tool))
-      && nested.layer_id === undefined) {
-      nested.layer_id = createTarget;
+    if (['photoshop_paint_regions', 'photoshop_paint_strokes', 'photoshop_paint_dabs', 'photoshop_fill_layer'].includes(String(step.tool))) {
+      const bound = bindPaintingActionLayer(step, createTarget);
+      if (!bound.conflicts.length) step.args = bound.action.args;
     }
   }
   const last = steps.at(-1);

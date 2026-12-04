@@ -312,10 +312,13 @@ async function invokeUxpStableCommand<T extends Record<string, unknown>>(
     | 'paint_strokes'
     | 'paint_mask_strokes'
     | 'paint_dabs'
+    | 'paint_footprint_strokes'
+    | 'paint_footprint_dabs'
     | 'set_foreground_color',
   params: Record<string, unknown>,
   commandId: string,
-  timeoutMs: number
+  timeoutMs: number,
+  recoveryOnly = false
 ): Promise<UxpStableCommandResult<T>> {
   const normalizedCommandId = commandId.trim();
   if (!normalizedCommandId) {
@@ -328,9 +331,16 @@ async function invokeUxpStableCommand<T extends Record<string, unknown>>(
     };
   }
 
-  await ensureUxpBridgeServer();
-  const before = getUxpBridgeCommandReceipt(normalizedCommandId);
-  const canDispatch = before === null || before.state === 'not-claimed' || before.state === 'queued';
+  const observed = await probeUxpBridgeCommandReceipt(normalizedCommandId);
+  if (observed.status === 'corrupt') {
+    return {
+      ok: false, command_id: normalizedCommandId, receipt: null,
+      error: 'uxp_bridge_receipt_corrupt', pre_dispatch_rejected: false,
+    };
+  }
+  const before = observed.status === 'receipt' ? observed.receipt : null;
+  const canDispatch = !recoveryOnly
+    && (before === null || before.state === 'not-claimed' || before.state === 'queued');
   if (canDispatch) {
     const readiness = await getUxpBridgeReadiness({ forceRefresh: true });
     if (!readiness.ready) {
@@ -348,6 +358,7 @@ async function invokeUxpStableCommand<T extends Record<string, unknown>>(
     commandId: normalizedCommandId,
     requireConnected: canDispatch,
     expectedBridgeRevision: canDispatch ? EXPECTED_UXP_BRIDGE_REVISION : undefined,
+    recoveryOnly: !canDispatch,
   });
   const receipt = getUxpBridgeCommandReceipt(normalizedCommandId) ?? result.receipt ?? null;
   return {
@@ -358,7 +369,11 @@ async function invokeUxpStableCommand<T extends Record<string, unknown>>(
       : {}),
     ...(result.error ? { error: result.error } : {}),
     receipt,
-    pre_dispatch_rejected: receipt === null,
+    // Absence after observing a claim/completion, a corrupt persisted receipt,
+    // or a vanished response is not proof that the mutation never ran.
+    pre_dispatch_rejected: canDispatch && receipt === null && !result.ok
+      && result.error !== 'uxp_bridge_receipt_corrupt'
+      && result.error !== 'uxp_bridge_receipt_expired',
   };
 }
 
@@ -638,12 +653,13 @@ export async function invokeUxpImportBrushPackAsset(
 }
 
 export async function invokeUxpProbeMediaBrush(
-  params: { preset_name: string },
+  params: { preset_name: string; occurrence_index: number; footprint_only?: boolean },
   commandId: string
 ): Promise<UxpStableCommandResult<Record<string, unknown>>> {
   return invokeUxpStableCommand<Record<string, unknown>>(
     'probe_media_brush',
-    { preset_name: params.preset_name },
+    { preset_name: params.preset_name, occurrence_index: params.occurrence_index,
+      ...(params.footprint_only === true ? { footprint_only: true } : {}) },
     commandId,
     90_000
   );
@@ -742,9 +758,9 @@ async function invokeUxpStableSetterCommand<T extends Record<string, unknown>>(
   }
 
   // A claimed stable command may only be awaited/recovered under the same id.
-  // invokeUxpBridge detects the existing claimed receipt and waits for its
-  // original result without enqueueing or dispatching a second setter.
-  const recovered = await invokeUxpStableCommand<T>(action, params, commandId, recoveryTimeoutMs);
+  // Enforce recovery-only at the actual bridge admission boundary: a
+  // completion can have been pruned between the readback and this call.
+  const recovered = await invokeUxpStableCommand<T>(action, params, commandId, recoveryTimeoutMs, true);
   if (recovered.ok || recovered.pre_dispatch_rejected || recovered.receipt?.state !== 'claimed') {
     return recovered;
   }
@@ -969,6 +985,7 @@ export async function invokeUxpPaintStrokes(params: {
   layer_id?: number;
   strokes: unknown[];
   paint_target?: 'layer-mask';
+  footprint_binding?: { profile_id: string; requested_preset: string; raw_options: Record<string, unknown>; sample_modes?: import('../core/brush-probe-operation.js').FootprintSampleModes };
 }, commandId?: string): Promise<{
   ok: boolean;
   data?: Record<string, unknown>;
@@ -978,7 +995,7 @@ export async function invokeUxpPaintStrokes(params: {
   pre_dispatch_rejected?: boolean;
 }> {
   // A distinct command prevents an older companion from silently painting RGB pixels.
-  const action = params.paint_target === 'layer-mask' ? 'paint_mask_strokes' : 'paint_strokes';
+  const action = params.footprint_binding ? 'paint_footprint_strokes' : params.paint_target === 'layer-mask' ? 'paint_mask_strokes' : 'paint_strokes';
   if (commandId?.trim()) {
     return invokeUxpStableCommand<Record<string, unknown>>(
       action,
@@ -1002,6 +1019,7 @@ export async function invokeUxpPaintDabs(params: {
   document_id?: number;
   layer_id?: number;
   groups: unknown[];
+  footprint_binding?: { profile_id: string; requested_preset: string; raw_options: Record<string, unknown>; sample_modes?: import('../core/brush-probe-operation.js').FootprintSampleModes };
 }, commandId?: string): Promise<{
   ok: boolean;
   data?: Record<string, unknown>;
@@ -1010,15 +1028,16 @@ export async function invokeUxpPaintDabs(params: {
   receipt?: UxpBridgeCommandReceipt | null;
   pre_dispatch_rejected?: boolean;
 }> {
+  const action = params.footprint_binding ? 'paint_footprint_dabs' : 'paint_dabs';
   if (commandId?.trim()) {
     return invokeUxpStableCommand<Record<string, unknown>>(
-      'paint_dabs',
+      action,
       params,
       commandId,
       60_000
     );
   }
-  const result = await invokeUxpBridge('paint_dabs', params, 60_000);
+  const result = await invokeUxpBridge(action, params, 60_000);
   if (!result.ok) return { ok: false, error: result.error ?? 'uxp_paint_dabs_failed' };
   return {
     ok: true,

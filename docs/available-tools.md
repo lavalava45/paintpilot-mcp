@@ -48,6 +48,48 @@ The native Guard surface is:
 
 `photoshop_guard_cycle_auto` is the normal mutation entry point. It journals intent before dispatch, closes technical report/receipt/verdict state behind the compact facade, captures required previews for visual mutations, preserves uncertainty/replay protection, and starts a durable in-process job when predicted/observed work is long-running. Complete fitting review bundles arrive as exact MCP images inline with a durable delivery receipt; request only the missing roles through `photoshop_guard_review_image` when the bounded inline budget cannot hold the complete bundle.
 
+If an image is unavailable in the model's context, request its exact role with
+`force_redelivery=true` and `redelivery_reason=images-unavailable` (or
+`delivery-failed`). The affected receipt is invalidated; retries are bounded
+to two per exact role and scope. Repeated multi-image failures isolate one
+role. Local HTTP publication and host turn identity are transport evidence,
+not proof of visual observation. Never repeat a painting mutation to recover
+an image. Delivery receipts must match both conversation and review generation;
+loss of generation proof cannot inherit a previously verified receipt. An
+already valid, closed observation remains closed when the next pass is rejected.
+
+For installed media brushes, omit `brush_pack_id` from
+`photoshop_guard_brush_pack_profile`. Start `plan` with up to eight exact
+`candidate_presets`, probe one unique name with `occurrence_index=0`,
+classify the returned image using `record_media` and its verified
+`probe_operation_id`, then pass the observed `preset_states` to
+`build_preflight`. For an imported pack, supply its actual `brush_pack_id`
+when planning/probing/building preflight; `record_media` and `record_stamp`
+both require the verified `probe_operation_id`. Inventory size is resolved
+internally for either source.
+Duplicate names, incomplete native inventory, unknown preset identity,
+changed runtime or inventory, and corrupt probe evidence cannot establish
+trusted profiles for either source. Do not submit an old raw profile or
+invent a `probe_inventory_id`; preserve the exact output from
+`build_preflight`, including its inventory and runtime witness, when setting
+the art run. Persisted evidence is checked again before brush-dependent
+mutation; outdated profiles cannot be used by stamp placement either.
+A stable probe operation is identified by exact
+preset name, occurrence and attempt, independently of inventory and attribution.
+Its durable admission binds the original inventory, source and runtime before
+dispatch. Repeating the same attempt returns its original evidence, or reports
+unresolved execution; it does not paint again. A deliberate new probe may
+increment `probe_attempt` only after the previous operation has a durable
+completed journal entry. Only an exact not-claimed receipt permits retry of
+the same admitted command with unchanged binding. Missing or corrupt evidence
+is not success. Recovered results without original post-probe inventory proof
+are diagnostic only. Imported-pack exclusivity and stamp attribution remain
+separate. Before upgrading from the old command-ID scheme, reconcile all
+legacy probes with uncertain execution and complete the operator-owned
+[activation procedure](PAINTING-WORK-DETAILS.md#reviewprobe-activation-boundary).
+Do not restart or clear receipts to evade that gate. Legacy profile files
+without proven inventory and completion bindings are diagnostic only.
+
 ### Connection & Info
 
 #### `photoshop_ping`
@@ -1155,6 +1197,11 @@ settings.
 Read current Brush Tool settings, including size, hardness, opacity, flow,
 spacing, angle, roundness, flip state, pressure overrides, airbrush and
 smoothing where available.
+
+Source contract: `observed_fields` identifies actually read settings;
+`preset_identity` reports explicit native preset-name evidence, unavailable
+or conflicting evidence. `brush_tip` is separate metadata, not preset identity.
+A matching name or settings alone does not certify a native asset fingerprint.
 
 #### `photoshop_set_brush`
 Change any supported subset of Brush Tool settings while preserving the rest of

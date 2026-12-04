@@ -4,6 +4,7 @@ import { unmetTransitionRequirements, type TransitionRequirement } from './trans
 import { normalizeIKChains, solveIKChains, type ConstructionIKChain } from './ik-construction.js';
 import { CONTOUR_GEOMETRY, smoothClosedContour, ContourGeometryError } from './contour-geometry.js';
 import { filledContourIssues } from './filled-contour-topology.js';
+import { resolvePaintingLayerContract, layerIdentityExpectations, type PaintingLayerLifecycle } from './layer-contract-fields.js';
 import {
   SCENE_SUBJECT_KINDS,
   normalizeSceneOwnershipPlan,
@@ -1030,6 +1031,9 @@ export function expandConstructionPass(
       'next_pass.construction',
       'Expected a model or durable model_id, one part_id and color'
     );
+  if (raw.target_owner_id !== undefined && raw.target_owner_id !== request.part_id)
+    error('construction_owner_conflict', 'next_pass.construction.part_id',
+      'The construction component must match the selected target_owner_id.');
   if (
     (Array.isArray(raw.actions) && raw.actions.length) ||
     raw.restore_anchor_operation_id !== undefined
@@ -1151,18 +1155,19 @@ export function expandConstructionPass(
       'next_pass.construction.part_id',
       'Current owner has no valid physical layer id'
     );
+  const lifecycle: PaintingLayerLifecycle = owner
+    ? { kind: 'reconstruct', ownerId: part!.id, decision: 'continue-logical-layer', layerId, durableName: owner.layer_name }
+    : { kind: 'create', ownerId: part!.id, decision: 'create-new', defaultName: part!.role, createStepId: 'construction_layer' };
   const supplied = raw.logical_layer as Record<string, unknown> | undefined;
-  const binding = { hypothesis_id: part!.id, decision: owner ? 'continue-logical-layer' : 'create-new',
-    ...(owner ? { layer_id: layerId } : {}) };
-  if (supplied) {
-    for (const [key, expected] of Object.entries({ ...binding, layer_id: layerId })) {
-      if (key === 'layer_id' && supplied[key] === undefined) continue;
-      requirements.push({ path: `next_pass.logical_layer.${key}`, code: 'construction_owner_conflict',
-        message: 'Authored owner/layer/decision must match the selected construction part and its actual durable binding',
-        actual: supplied[key], ...(expected === undefined
-          ? { operator: 'absent' as const, expected: true as const }
-          : { operator: 'equals' as const, expected }) });
-    }
+  // Preserve the machine-readable aggregate correction packet. Its expected
+  // identities come from the same lifecycle as the executor, not another policy.
+  for (const [key, expected] of Object.entries(layerIdentityExpectations(lifecycle))) {
+    if (supplied?.[key] === undefined) continue;
+    requirements.push({ path: `next_pass.logical_layer.${key}`, code: 'construction_owner_conflict',
+      message: 'Authored owner/layer/decision must match the selected construction part and its actual durable binding',
+      actual: supplied[key], ...(expected === undefined
+        ? { operator: 'absent' as const, expected: true as const }
+        : { operator: 'equals' as const, expected }) });
   }
   if (owner && raw.action_class !== undefined) requirements.push({ path: 'next_pass.action_class',
     code: 'construction_rebuild_action_conflict', message: 'Rebuilding an owned component replaces its old pixels; use REPLACE or omit the class',
@@ -1212,6 +1217,27 @@ export function expandConstructionPass(
   }
   const unmet = unmetTransitionRequirements(requirements);
   if (unmet.length) throw new ConstructionError(unmet);
+  const layer = resolvePaintingLayerContract({
+    logical: raw.logical_layer, separation: raw.layer_separation_check, lifecycle,
+    rollbackFallback: owner?.rollback_value ?? (owner ? 'moderate' : 'high'),
+    rollbackFallbackSource: owner?.rollback_value === undefined ? 'computed' : 'durable',
+    logicalDefaults: {
+      hypothesis: part!.role, expected_independent_rollback: true,
+      physical_role: owner?.physical_role ?? (outline ? 'other' : 'opaque-mass'),
+      opacity_role: owner?.opacity_role ?? (outline ? 'transparent-overlay' : 'opaque'),
+    },
+    separationDefaults: {
+      change_kind: owner ? 'continuation' : 'new-object', substantial: true,
+      independent_adjustment_expected: true, reasons: ['One separately editable construction component'],
+    },
+  });
+  if (!layer.ok) {
+    const code = layer.field.endsWith('rollback_value') ? `construction_rollback_value_${layer.kind}`
+      : layer.field === 'logical_layer.layer_name' ? 'construction_layer_name_invalid'
+      : layer.field === 'layer_separation_check' ? 'construction_layer_separation_invalid' : 'construction_owner_conflict';
+    return error(code, `next_pass.${layer.field}`, layer.message);
+  }
+  const binding = layer.binding!;
   const generated = constructionOwnershipPlan(model);
   // Geometry revisions do not redefine already-authorized semantic ownership.
   // Only genuinely new construction parts may introduce new units/owners.
@@ -1271,14 +1297,14 @@ export function expandConstructionPass(
         }))
       : durable;
   }
-  const target = owner ? layerId : '$steps.construction_layer.details.layerId';
+  const target = binding.target;
   const actions: Record<string, unknown>[] = [];
   if (outline && preset) actions.push({ id: 'construction_brush', tool: 'photoshop_select_brush_preset', args: { name: preset } });
   if (!owner)
     actions.push({
       id: 'construction_layer',
       tool: 'photoshop_create_layer',
-      args: { name: part!.role },
+      args: { name: binding.kind === 'create' ? binding.layerName : undefined },
     });
   actions.push({
     id: 'construction_paint',
@@ -1309,24 +1335,9 @@ export function expandConstructionPass(
       // Explicit declarations remain subject to the ordinary Guard conflict
       // check; only implicit construction continuation inherits this plan.
       scene_ownership_plan: raw.scene_ownership_plan ?? plan,
-      layer_separation_check: raw.layer_separation_check ?? {
-        change_kind: owner ? 'continuation' : 'new-object',
-        substantial: true,
-        rollback_value: owner ? 'moderate' : 'high',
-        independent_adjustment_expected: true,
-        reasons: ['One separately editable construction component'],
-      },
+      layer_separation_check: layer.separation,
       region_bounds: raw.region_bounds ?? reviewBounds,
-      logical_layer: {
-        ...binding,
-        hypothesis: part!.role,
-        rollback_value: owner ? 'moderate' : 'high',
-        expected_independent_rollback: true,
-        physical_role: owner?.physical_role ?? (outline ? 'other' : 'opaque-mass'),
-        opacity_role: owner?.opacity_role ?? (outline ? 'transparent-overlay' : 'opaque'),
-        ...(owner ? { layer_id: layerId } : { layer_name: part!.role }),
-        ...supplied,
-      },
+      logical_layer: layer.logical,
     },
     model: solved.source_model,
     provenance: {

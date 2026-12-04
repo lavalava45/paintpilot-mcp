@@ -17,11 +17,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { Logger } from '../utils/logger.js';
-import { executionTimeoutMs } from '../core/execution-context.js';
+import { currentToolExecutionContext, executionTimeoutMs } from '../core/execution-context.js';
 import { UXP_BRIDGE_REVISION } from '../core/guard/protocol-version.js';
 import { RUNNING_DEPLOYMENT } from '../core/deployment-health.js';
 import { SessionStore } from '../core/guard/session-store.js';
 import { UserConfigValidationError } from '../core/user-config.js';
+import { isBrushProbeCommandId, readBrushProbeOperation } from '../core/brush-probe-operation.js';
+import { resolveBrushPackRecordDirectory } from '../core/brush-pack.js';
 import {
   probeProcessVideoTraceReadiness,
   readProcessVideoTraceSetting,
@@ -72,6 +74,8 @@ export interface UxpBridgeInvokeOptions {
   commandId?: string;
   requireConnected?: boolean;
   expectedBridgeRevision?: string;
+  /** Await a previously claimed identity only; never enqueue a mutation. */
+  recoveryOnly?: boolean;
 }
 
 export const UXP_BRIDGE_EVENT_PROTOCOL = 'photoshop.uxp.event.v1' as const;
@@ -98,7 +102,17 @@ interface UxpBridgeCommandRecord {
   receipt: UxpBridgeCommandReceipt;
   durable: boolean;
   deliveryRegistered: boolean;
+  /** Invocation-local authority; never restored from a receipt or supplied by UXP. */
+  assertDispatchAllowed?: () => void;
 }
+
+// Explicit read-only commands remain available for recovery after operation Stop.
+// Unknown commands (including arbitrary diagnostic batchPlay) are not exempt.
+const READ_ONLY_UXP_ACTIONS = new Set([
+  'diagnostic_ping', 'get_state', 'list_documents', 'get_selection_bounds',
+  'list_layers', 'list_brush_presets', 'get_brush_settings', 'get_brush_options_raw',
+  'get_foreground_color', 'capture_preview', 'sample_color', 'sample_colors', 'get_history',
+]);
 
 const DEFAULT_PORT = Number.parseInt(process.env.PHOTOSHOP_UXP_BRIDGE_PORT ?? '38452', 10);
 
@@ -138,6 +152,14 @@ export const COMMAND_RESULT_PROTOCOL = 'photoshop.uxp.command_result.v1' as cons
 const COMMAND_RECEIPT_TTL_MS = 15 * 60_000;
 const MAX_COMMAND_RECEIPTS = 512;
 const MAX_RECEIPT_FILE_BYTES = 256 * 1024;
+// A probe receipt includes both the materialized preview and the lossless
+// sampled-tip/texture descriptor. Keep the larger bound scoped to this
+// exact durable command family; ordinary receipt budgets do not change.
+const MAX_BRUSH_PROBE_RECEIPT_FILE_BYTES = 8 * 1024 * 1024;
+function receiptFileLimit(receipt: UxpBridgeCommandReceipt): number {
+  return receipt.action === 'probe_media_brush' && isBrushProbeCommandId(receipt.command_id)
+    ? MAX_BRUSH_PROBE_RECEIPT_FILE_BYTES : MAX_RECEIPT_FILE_BYTES;
+}
 const DEFAULT_RECEIPT_DIRECTORY = fileURLToPath(
   new URL('../../.photoshop-runtime/uxp-command-receipts/', import.meta.url)
 );
@@ -168,6 +190,38 @@ function receiptFile(commandId: string): string {
   return path.join(receiptDirectory(), `${digest}.json`);
 }
 
+/** Use the same classification for admission and retention. A terminal
+ * failure is not proof that a legacy probe never touched Photoshop. */
+function isUnresolvedLegacyBrushProbe(receipt: UxpBridgeCommandReceipt): boolean {
+  if (receipt.action !== 'probe_media_brush' || isBrushProbeCommandId(receipt.command_id)) return false;
+  return !(receipt.protocol === COMMAND_RECEIPT_PROTOCOL && receipt.terminal === true && (
+    receipt.state === 'not-claimed'
+    || (receipt.state === 'completed' && receipt.result?.protocol === COMMAND_RESULT_PROTOCOL
+      && receipt.result.id === receipt.command_id && receipt.result.ok === true)
+  ));
+}
+
+/** Migration fence: known uncertain legacy probes cannot be hidden by a new
+ * command ID. Read disk before a receipt probe can start/prune the bridge. */
+export function assertNoUnresolvedLegacyBrushProbes(): void {
+  const directory = receiptDirectory();
+  const check = (receipt: UxpBridgeCommandReceipt) => {
+    if (isUnresolvedLegacyBrushProbe(receipt))
+      throw new Error('brush_probe_legacy_execution_unresolved:' + receipt.command_id);
+  };
+  for (const entry of commandRecords.values()) check(entry.receipt);
+  if (!existsSync(directory)) return;
+  for (const name of readdirSync(directory)) {
+    if (!name.endsWith('.json')) continue;
+    const parsed = JSON.parse(readFileSync(path.join(directory, name), 'utf8'));
+    const receipt = parsed?.receipt as UxpBridgeCommandReceipt | undefined;
+    if (!receipt || typeof receipt.action !== 'string' || typeof receipt.command_id !== 'string'
+      || parsed.protocol !== COMMAND_RECEIPT_PROTOCOL || path.basename(receiptFile(receipt.command_id)) !== name)
+      throw new Error('brush_probe_legacy_receipt_unverified:' + name);
+    check(receipt);
+  }
+}
+
 function persistedRecordPayload(
   record: UxpBridgeCommandRecord,
   receipt = record.receipt
@@ -179,10 +233,10 @@ function persistedRecordPayload(
   };
 }
 
-function atomicWriteJson(file: string, value: unknown): void {
+function atomicWriteJson(file: string, value: unknown, maxBytes: number): void {
   mkdirSync(path.dirname(file), { recursive: true });
   const payload = JSON.stringify(value, null, 2);
-  if (Buffer.byteLength(payload) > MAX_RECEIPT_FILE_BYTES) {
+  if (Buffer.byteLength(payload) > maxBytes) {
     throw new Error('uxp_bridge_receipt_too_large');
   }
   const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
@@ -195,7 +249,7 @@ function persistCommandRecord(
   receipt = record.receipt
 ): void {
   if (!record.durable) return;
-  atomicWriteJson(receiptFile(record.command.id), persistedRecordPayload(record, receipt));
+  atomicWriteJson(receiptFile(record.command.id), persistedRecordPayload(record, receipt), receiptFileLimit(receipt));
 }
 
 function deletePersistedCommandRecord(commandId: string): void {
@@ -214,7 +268,7 @@ function loadDurableCommandRecords(): void {
     const file = path.join(directory, name);
     try {
       const raw = readFileSync(file, 'utf8');
-      if (Buffer.byteLength(raw) > MAX_RECEIPT_FILE_BYTES) {
+      if (Buffer.byteLength(raw) > MAX_BRUSH_PROBE_RECEIPT_FILE_BYTES) {
         logger.warn(`Ignoring oversized UXP receipt journal entry: ${file}`);
         continue;
       }
@@ -234,6 +288,10 @@ function loadDurableCommandRecords(): void {
         path.resolve(file) !== path.resolve(receiptFile(receipt.command_id))
       ) {
         logger.warn(`Ignoring invalid UXP receipt journal entry: ${file}`);
+        continue;
+      }
+      if (Buffer.byteLength(raw) > receiptFileLimit(receipt)) {
+        logger.warn(`Ignoring oversized UXP receipt journal entry: ${file}`);
         continue;
       }
       commandRecords.set(receipt.command_id, {
@@ -278,13 +336,28 @@ function isTerminalReceipt(receipt: UxpBridgeCommandReceipt): boolean {
   return receipt.state === 'completed' || receipt.state === 'failed' || receipt.state === 'not-claimed';
 }
 
+function isPrunableReceipt(receipt: UxpBridgeCommandReceipt): boolean {
+  // No TTL or capacity pressure may manufacture migration readiness.
+  // Retained unresolved entries can intentionally exhaust capacity; fail
+  // closed rather than deleting the only surviving evidence.
+  if (!isTerminalReceipt(receipt) || isUnresolvedLegacyBrushProbe(receipt)) return false;
+  if (receipt.action === 'probe_media_brush' && isBrushProbeCommandId(receipt.command_id)) {
+    // The admission journal, not the receipt TTL, owns the terminal boundary.
+    // Never erase the only evidence needed to reconcile an admitted probe.
+    try {
+      return readBrushProbeOperation(resolveBrushPackRecordDirectory(), receipt.command_id)?.state === 'completed';
+    } catch { return false; }
+  }
+  return true;
+}
+
 function cloneReceipt(receipt: UxpBridgeCommandReceipt): UxpBridgeCommandReceipt {
   return JSON.parse(JSON.stringify(receipt)) as UxpBridgeCommandReceipt;
 }
 
-function pruneCommandReceipts(now = Date.now()): void {
+function pruneCommandReceipts(now = Date.now(), reserve = 0): void {
   for (const [id, record] of commandRecords) {
-    if (!isTerminalReceipt(record.receipt)) continue;
+    if (!isPrunableReceipt(record.receipt)) continue;
     const updatedAt = Date.parse(record.receipt.updated_at);
     if (Number.isFinite(updatedAt) && now - updatedAt > COMMAND_RECEIPT_TTL_MS) {
       commandRecords.delete(id);
@@ -292,11 +365,12 @@ function pruneCommandReceipts(now = Date.now()): void {
     }
   }
 
-  if (commandRecords.size <= MAX_COMMAND_RECEIPTS) return;
+  const limit = MAX_COMMAND_RECEIPTS - reserve;
+  if (commandRecords.size <= limit) return;
   const terminal = Array.from(commandRecords.entries())
-    .filter(([, record]) => isTerminalReceipt(record.receipt))
+    .filter(([, record]) => isPrunableReceipt(record.receipt))
     .sort((a, b) => Date.parse(a[1].receipt.updated_at) - Date.parse(b[1].receipt.updated_at));
-  while (commandRecords.size > MAX_COMMAND_RECEIPTS && terminal.length > 0) {
+  while (commandRecords.size > limit && terminal.length > 0) {
     const [id, record] = terminal.shift()!;
     commandRecords.delete(id);
     if (record.durable) deletePersistedCommandRecord(id);
@@ -372,6 +446,18 @@ function claimCommand(commandId: string): { execute: boolean; receipt: UxpBridge
   const record = commandRecords.get(commandId);
   if (!record) return null;
   if (record.receipt.state === 'queued') {
+    // A recovered queued receipt alone is not authorization to claim it.
+    // Re-registration must first supply the current invocation's authority.
+    if (!record.deliveryRegistered) return { execute: false, receipt: cloneReceipt(record.receipt) };
+    try {
+      record.assertDispatchAllowed?.();
+    } catch (error) {
+      terminalizeCommand(record, 'not-claimed', {
+        protocol: COMMAND_RESULT_PROTOCOL, id: commandId, ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { execute: false, receipt: cloneReceipt(record.receipt) };
+    }
     const now = new Date().toISOString();
     const nextReceipt: UxpBridgeCommandReceipt = {
       ...record.receipt,
@@ -1044,6 +1130,13 @@ export async function invokeUxpBridge(
   // dispatch. Clamp before starting/queuing the localhost command so an already
   // expired logical operation cannot leak one more UXP mutation to the plugin.
   const effectiveTimeoutMs = executionTimeoutMs(timeoutMs, timeoutMs);
+  const context = currentToolExecutionContext();
+  const assertDispatchAllowed = () => {
+    if (context?.mcpAbortSignal?.aborted) {
+      throw new Error('mcp_request_cancelled_before_uxp_dispatch: command not claimed');
+    }
+    if (!READ_ONLY_UXP_ACTIONS.has(action)) context?.assertGuardMutationAllowed?.();
+  };
   await ensureUxpBridgeServer();
   const requestedId = typeof options.commandId === 'string' ? options.commandId.trim() : '';
   const id = requestedId || `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1051,6 +1144,12 @@ export async function invokeUxpBridge(
   pruneCommandReceipts();
 
   const preDispatchGate = (): UxpBridgeResult | null => {
+    try {
+      assertDispatchAllowed();
+    } catch (error) {
+      return { protocol: COMMAND_RESULT_PROTOCOL, id, ok: false,
+        error: error instanceof Error ? error.message : String(error) };
+    }
     if (options.requireConnected && !isUxpPluginConnected()) {
       return { protocol: COMMAND_RESULT_PROTOCOL, id, ok: false, error: 'uxp_plugin_not_connected' };
     }
@@ -1064,6 +1163,12 @@ export async function invokeUxpBridge(
   };
 
   const existing = commandRecords.get(id);
+  if (options.recoveryOnly && (!existing
+    || existing.receipt.state === 'queued' || existing.receipt.state === 'not-claimed')) {
+    return { protocol: COMMAND_RESULT_PROTOCOL, id, ok: false,
+      error: 'uxp_bridge_claimed_receipt_unavailable',
+      ...(existing ? { receipt: cloneReceipt(existing.receipt) } : {}) };
+  }
   if (existing) {
     if (existing.command.action !== action || existing.paramsSignature !== paramsSignature) {
       return {
@@ -1090,6 +1195,7 @@ export async function invokeUxpBridge(
       persistCommandRecord(existing, retryReceipt);
       existing.receipt = retryReceipt;
       existing.command.params = params;
+      existing.assertDispatchAllowed = assertDispatchAllowed;
       existing.deliveryRegistered = true;
       if (!dispatchCommand(existing.command)) pendingCommands.push(existing.command);
       return waitForCommandResult(existing, effectiveTimeoutMs);
@@ -1098,6 +1204,7 @@ export async function invokeUxpBridge(
       const gateFailure = preDispatchGate();
       if (gateFailure) return gateFailure;
       existing.command.params = params;
+      existing.assertDispatchAllowed = assertDispatchAllowed;
       existing.deliveryRegistered = true;
       if (!dispatchCommand(existing.command)) pendingCommands.push(existing.command);
     }
@@ -1115,7 +1222,9 @@ export async function invokeUxpBridge(
   const gateFailure = preDispatchGate();
   if (gateFailure) return gateFailure;
 
-  pruneCommandReceipts();
+  // Reserve one slot only after identity/recovery and dispatch gates pass.
+  // Existing-command recovery does not consume capacity.
+  pruneCommandReceipts(Date.now(), 1);
   if (commandRecords.size >= MAX_COMMAND_RECEIPTS) {
     return { protocol: COMMAND_RESULT_PROTOCOL, id, ok: false, error: 'uxp_bridge_receipt_capacity_exceeded' };
   }
@@ -1136,6 +1245,7 @@ export async function invokeUxpBridge(
     },
     durable: Boolean(requestedId),
     deliveryRegistered: false,
+    assertDispatchAllowed,
   };
   try {
     persistCommandRecord(record);

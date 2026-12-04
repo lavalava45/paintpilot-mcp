@@ -9,6 +9,13 @@ const guideText = (subject: string, style: string): string => {
 };
 
 describe('First-pass brief fidelity and method/tool capability contract', () => {
+  it('keeps Simple form analysis optional and permits useful texture in the published prompt', () => {
+    const guide = guideText('cat portrait', 'visible fur marks');
+    expect(guide).toContain('optionally analyze the current frame with photoshop_analyze_value_structure');
+    expect(guide).toContain('skip analysis when the color image suffices');
+    expect(guide).toContain('Readable form may receive useful texture');
+    expect(guide).not.toContain('DETAIL blocked on fail/missing');
+  });
   it('preserves the original user brief and prevents the execution interpretation from replacing it', () => {
     const brief = 'Peaceful spring canal village with white cottages, willow trees, wooden boats and watercolor reflections';
     const text = guideText(brief, 'dreamy watercolor, photographic light, 4K detail');

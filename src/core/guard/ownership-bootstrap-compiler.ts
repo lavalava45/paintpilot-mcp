@@ -6,6 +6,7 @@ import {
 import { normalizeGuardActionIds } from './painting-intent.js';
 import { provisionalOwner } from './ownership-evidence.js';
 import { flatCanvasContour } from '../component-space.js';
+import { layerCreationTarget, resolveNewLayerName, bindPaintingActionLayer } from '../layer-contract-fields.js';
 
 type Row = Record<string, unknown>;
 const row = (value: unknown): Row | undefined =>
@@ -55,8 +56,12 @@ export function compileMinimalOwnerBootstrap(passInput: Row, context: Row = {}):
   const creates = actions.filter(item => item?.tool === 'photoshop_create_layer');
   if (creates.length !== (pending ? 0 : 1) || (pass.action_class !== undefined && pass.action_class !== 'ADD')
     || (pass.action !== undefined && pass.action !== 'add')) return { pass, derived: false };
-  const createName = pending ? text(pending.layer_name) : text(row(creates[0]?.args)?.name);
-  if (!createName || (logical?.layer_name !== undefined && logical.layer_name !== createName)) return { pass, derived: false };
+  const producerName = pending ? pending.layer_name : row(creates[0]?.args)?.name;
+  const requestKey = text(pass.request_key);
+  const name = resolveNewLayerName(logical?.layer_name, producerName, !pending && requestKey ? `Pass ${requestKey}` : undefined);
+  // A new transaction has a unique producer; an already completed receipt
+  // must instead retain its actual native name. No owner is inferred from names.
+  if (!name.ok || !name.name || (pending && !text(producerName))) return { pass, derived: false };
   const mutations = actions.filter(item => item?.tool !== 'photoshop_create_layer'
     && item?.tool !== 'photoshop_get_preview');
   if (mutations.length !== 1 || !mutations[0]) return { pass, derived: false };
@@ -65,8 +70,12 @@ export function compileMinimalOwnerBootstrap(passInput: Row, context: Row = {}):
   // Guard's real VisualMicroPlan must still validate every deferred layer
   // target against this create step; never silently retarget raw numeric IDs.
   if ((!pending && !stableId(creates[0]?.id)) || !stableId(mutations[0].id)) return { pass, derived: false };
-  const expectedTarget = pending ? pending.layer_id : `$steps.${creates[0]?.id}.details.layerId`;
-  const mutationArgs = row(mutations[0].args);
+  const expectedTarget = pending ? pending.layer_id : layerCreationTarget(String(creates[0]?.id));
+  const bound = bindPaintingActionLayer(mutations[0], expectedTarget);
+  // Only an atomic new producer supplies a missing target. Recovery from a
+  // prior receipt still requires the caller's exact explicit pin.
+  if (bound.conflicts.length || (pending && bound.injected.length)) return { pass, derived: false };
+  const mutationArgs = row(bound.action.args);
   if (!mutationArgs) return { pass, derived: false };
   if (mutations[0].tool === 'photoshop_paint_regions') {
     // This native tool pins each region, not a fictitious root layer_id.
@@ -138,6 +147,7 @@ export function compileMinimalOwnerBootstrap(passInput: Row, context: Row = {}):
     const normalized = normalizeSceneOwnershipPlan(seed);
     if (durable) extendSceneOwnershipPlan(durable, normalized);
     if (sceneComponentScopeIssue(normalized, ownerId)) return { pass, derived: false };
+    if (bound.injected.length) pass.actions = actions.map(item => item === mutations[0] ? bound.action : item);
     pass.scene_ownership_plan = normalized;
     return { pass, derived: true,
       source: scope ? 'authored-single-component' : 'proven-canvas-continuous-field',

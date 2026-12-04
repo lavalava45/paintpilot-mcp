@@ -176,6 +176,14 @@ function fakeRegistry(dir: string, options: { afterValue?: number; singlePixelDe
   return { registry, before, after };
 }
 
+async function deliverFixtureReview(runtime: EmbeddedGuardRuntime, operationId: string) {
+  const review = createGuardTools(runtime).find(def => def.tool.name === 'photoshop_guard_review_image')!;
+  const result = await review.handler({ operation_id: operationId });
+  expect(result.isError, JSON.stringify(result.content.filter(item => item.type === 'text'))).not.toBe(true);
+  expect(result.content.some(item => item.type === 'image')).toBe(true);
+  expect(runtime.store.visualDeliveryDebt(runtime.store.read(operationId))).toBeNull();
+}
+
 function runtimeFor(registry: ToolRegistry, dir: string) {
   if (!registry.get('photoshop_execute_visual_microplan')) {
     const microplan = createVisualMicroPlanTools(registry)[0]!;
@@ -219,6 +227,74 @@ function runtimeFor(registry: ToolRegistry, dir: string) {
     }),
   });
 }
+
+describe('Explicit coat target and no-progress recovery', () => {
+  it.each([true, false])('distinguishes layer 17 present=%s while background 9 is active', async present => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'guard-target-17-'));
+    dirs.push(dir);
+    const { registry } = fakeRegistry(dir);
+    const runtime = runtimeFor(registry, dir);
+    const witness = { protocol: 'photoshop.uxp.document_instance_witness.v1',
+      session_id: 'coat-fixture', token: 'coat-fixture:42' };
+    const document = { id: 42, instanceWitness: witness, width: 100, height: 100 };
+    const stateProbe = vi.fn(async () => ({ ok: true, data: { document, activeLayer: { id: 9 },
+      verified_layer_inventory_supported: true } }));
+    const inventoryProbe = vi.fn(async () => ({ ok: true, data: { inventory_complete: true,
+      context: { document }, layers: present ? [{ id: 9 }, { id: 17 }] : [{ id: 9 }] } }));
+    Object.assign(runtime, { uxpStateProbe: stateProbe, uxpLayerInventoryProbe: inventoryProbe });
+    const operation = { id: 'coat-17', tool: 'photoshop_execute_visual_microplan',
+      args: { document_id: 42, protected_layer_ids: [9], logical_layer: { layer_id: 17 },
+        steps: [{ id: 'coat-stroke', tool: 'photoshop_paint_strokes', args: { layer_id: 17 } }] } };
+    const saved = structuredClone(operation);
+    const issues = await (runtime as any).collectDynamicOperationViolations(operation);
+    expect(inventoryProbe).toHaveBeenCalledTimes(1);
+    expect(operation).toEqual(saved);
+    if (present) expect(issues).toEqual([]);
+    else expect(issues).toEqual([expect.objectContaining({ code: 'target_layer_missing',
+      details: expect.objectContaining({ target_layer_id: 17, target_present: false }) })]);
+    // Partial inventory must not be interpreted as proof that 17 vanished.
+    inventoryProbe.mockResolvedValueOnce({ ok: true, data: { inventory_complete: false,
+      context: { document }, layers: [{ id: 9 }] } });
+    expect(await (runtime as any).collectDynamicOperationViolations(operation)).toEqual([]);
+    inventoryProbe.mockResolvedValueOnce({ ok: true, data: { inventory_complete: true,
+      context: { document }, layers: [{ id: 9 }, { id: 9 }] } });
+    expect(await (runtime as any).collectDynamicOperationViolations(operation)).toEqual([]);
+    inventoryProbe.mockResolvedValueOnce({ ok: true, data: { inventory_complete: true,
+      context: { document: { ...document, instanceWitness: { ...witness, session_id: 'other-session' } } }, layers: [{ id: 9 }] } });
+    expect(await (runtime as any).collectDynamicOperationViolations(operation)).toEqual([]);
+  });
+
+  it.each([1, 25])('retains exact native non-execution across sync/async completion (%i dabs)', async count => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'guard-native-retry-'));
+    dirs.push(dir);
+    const { registry } = fakeRegistry(dir);
+    const mutation = vi.fn(async () => ({ isError: true, content: [{ type: 'text' as const, text: JSON.stringify({
+      ok: false, code: 'native_rejected', execution: 'not-executed', execution_proof: {
+        protocol: 'photoshop.execution_exact_outcome.v1', dispatch: 'not-dispatched', side_effects: 'none',
+        reason: 'first_stroke_batch_rejected_before_dispatch',
+      },
+    }) }] }));
+    registry.register('photoshop_paint_dabs', { tool: registry.get('photoshop_paint_dabs')!.tool, handler: mutation });
+    const runtime = runtimeFor(registry, dir);
+    runtime.artRun({ document_id: 42, process_dir: 'processes/native-retry-process/run-01', painting_profile: 'simple_graphic' });
+    const pass = { request_key: 'native-first', document_id: 42, problem_id: 'same-problem', goal: 'Paint bounded marks',
+      stage: 'FORM', scale: 'medium', actions: [{ id: 'paint', tool: 'photoshop_paint_dabs',
+        args: { dabs: Array.from({ length: count }, (_, i) => ({ x: i + 1, y: i + 1 })) } }] };
+    const started = await runtime.cycleAuto({ next_pass: pass }) as any;
+    if (count > 24) {
+      expect(started.job_id, JSON.stringify(started)).toBeTruthy();
+      await vi.waitFor(() => expect(runtime.pollJob(started.job_id).state).toBe('failed'), { timeout: 4000 });
+    } else expect(started.execution).toMatchObject({ execution: 'not-executed' });
+    expect(runtime.store.read('native-first')).toMatchObject({ execution: 'not-executed' });
+    expect(mutation).toHaveBeenCalledTimes(1);
+    const attempt = runtime.store.compactPassContext(42).recent_semantic_retry_attempts.at(-1);
+    expect(attempt).toMatchObject({ outcome: 'rejected', semantic_retry: { native_reason: 'first_stroke_batch_rejected_before_dispatch' } });
+    const repeat = await runtime.cycleAuto({ next_pass: { ...pass, request_key: 'native-second', goal: 'Reworded marks' } }) as any;
+    expect(repeat.preflight_rejection.error_codes).toContain('native_retry_no_progress');
+    expect(repeat.preflight_rejection.compact_correction_recipe.repeat_same_semantic_cycle).toBe(false);
+    expect(mutation).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('E.8b automatic exact resume', () => {
   it('uses a verified continuation checkpoint before broad durable-state discovery', () => {
@@ -1647,6 +1723,7 @@ describe('embedded Photoshop Guard', () => {
       'Сейчас отделяю крупную светлую плоскость, чтобы форма читалась яснее, не разрушая соседний силуэт.'
     );
 
+    await deliverFixtureReview(runtime, 'art-frame-one');
     await runtime.cycle({
       previous_operation_id: 'art-frame-one',
       previous_observation: {
@@ -2100,6 +2177,8 @@ describe('embedded Photoshop Guard', () => {
       return { documents: { '63': { document_id: 63, document_identity: { status: 'verified' }, visual_barrier: null } },
         lock: null, active_jobs: [], uncertain: [], pending_reports: [], pending_operation_acks: [],
         pending_visual_verdicts: [], identity_recovery_blockers: [],
+        paint_readiness: {document_id:63,active_document_id:63,document:'ready'},
+        capability_snapshots:{'63':{pinned_targets:{document_matches:true}}},
         next_required_action: 'workflow stall: a distinct candidate is required' };
     };
     runtime.lintNextPass = async (candidate: any) => ({
@@ -2426,6 +2505,47 @@ describe('embedded Photoshop Guard', () => {
     expect(runtime.store.checkpointState(42, undefined, undefined).due).toBe(false);
   });
 
+  it('honors Stop of the reserved visual operation before an automatic checkpoint save', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'embedded-guard-stopped-checkpoint-'));
+    dirs.push(dir);
+    const { registry } = fakeRegistry(dir);
+    const runtime = runtimeFor(registry, dir);
+    const saveCalls = vi.spyOn(registry.get('photoshop_save_document')!, 'handler');
+    runtime.artRun({ document_id: 42, process_dir: 'processes/stopped-checkpoint-process/run-01' });
+    for (let sequence = 1; sequence <= 8; sequence++) {
+      runtime.store.write({
+        id: `stopped-checkpoint-source-${sequence}`,
+        tool: 'photoshop_execute_visual_microplan',
+        args: { document_id: 42, risk: 'low' },
+        summary: 'Completed visual source pass',
+        purpose: 'Accumulate due checkpoint debt',
+        hash: `stopped-checkpoint-source-hash-${sequence}`,
+        sequence,
+        created_at: new Date(Date.now() + sequence).toISOString(),
+        completed_at: new Date(Date.now() + sequence).toISOString(),
+        phase: 'completed',
+        visual: true,
+        failed: false,
+        report: { did: 'Completed source pass', why: 'Fixture', result: 'Fixture complete' },
+      });
+    }
+    const operation = {
+      id: 'stopped-visual-with-checkpoint-debt',
+      tool: 'photoshop_set_layer_opacity',
+      args: { document_id: 42, opacity: 50 },
+      summary: 'Reserved visual pass',
+      purpose: 'Verify parent Stop applies to an internally generated save',
+    };
+    createJob(runtime.runtimeDirectory, { next_operation: operation }, { text: 'reserved visual pass' });
+    expect(runtime.requestPaintPilotStop(operation.id)).toMatchObject({ stopped: true, operation_id: operation.id });
+    expect(runtime.store.checkpointState(42, undefined, undefined).due).toBe(true);
+    await expect((runtime as any).ensureAutomaticCheckpointBeforeVisualMutation(operation))
+      .rejects.toThrow(/paintpilot_stop_requested/);
+    expect(saveCalls).not.toHaveBeenCalled();
+    expect(runtime.store.checkpointState(42, undefined, undefined).due).toBe(true);
+    expect(runtime.store.records().some((record: any) => record.id.startsWith('auto-checkpoint-42-'))).toBe(false);
+  });
+
   it('reuses a request-local projection when checking automatic checkpoint debt', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'embedded-guard-checkpoint-projection-'));
     dirs.push(dir);
@@ -2544,6 +2664,7 @@ describe('embedded Photoshop Guard', () => {
     expect((first as any).operation_receipt.protocol).toBe('photoshop.guard.operation_receipt.v1');
     expect(runtime.store.visualBarrier(42)?.sha256).toBe(after.sha256);
 
+    await deliverFixtureReview(runtime, 'guard-one');
     const second = await runtime.cycle({
       previous_operation_id: 'guard-one',
       previous_observation: {
@@ -2577,6 +2698,7 @@ describe('embedded Photoshop Guard', () => {
     }) as any;
     expect(first.preview.sha256).toBe(after.sha256);
 
+    await deliverFixtureReview(runtime, 'atomic-cycle-previous');
     const rejected = await runtime.cycle({
       previous_operation_id: 'atomic-cycle-previous',
       previous_observation: {
@@ -2675,6 +2797,7 @@ describe('embedded Photoshop Guard', () => {
     });
     const baseline = await runtime.cycle({ next_pass: pass('same-undo-baseline', 75) }) as any;
     expect(baseline.execution.phase).toBe('completed');
+    await deliverFixtureReview(runtime, 'same-undo-baseline');
     await runtime.cycle({ previous_operation_id: 'same-undo-baseline',
       previous_observation: { observed: 'The baseline full frame is intact.', target: 'resolved' } });
     // Explicit accepted-frame fixture: the later source must own an exact
@@ -2706,6 +2829,7 @@ describe('embedded Photoshop Guard', () => {
     }) }] };
     runtime.store.write(sourceRecord);
     expect(runtime.store.read('same-undo-source')?.verdict).toBeUndefined();
+    await deliverFixtureReview(runtime, 'same-undo-source');
     const sameCycle = await runtime.cycle({
       previous_operation_id: 'same-undo-source',
       previous_observation: { observed: 'One exact native opacity change is visible in the full frame.',
@@ -2759,6 +2883,7 @@ describe('embedded Photoshop Guard', () => {
     expect(JSON.parse(controllerStateBefore).documents?.['42']?.pending_rollback).toBeUndefined();
     expect(JSON.parse(projectStateBefore).pending_rollback).toBeUndefined();
 
+    await deliverFixtureReview(runtime, 'post-closure-gate-previous');
     const rejected = await runtime.cycle({
       previous_operation_id: 'post-closure-gate-previous',
       previous_observation: {
@@ -2821,6 +2946,7 @@ describe('embedded Photoshop Guard', () => {
     expect(pendingStatus.next_required_action).toMatch(/previous_operation_id/);
     expect(pendingStatus.next_required_action).toMatch(/previous_observation/);
 
+    await deliverFixtureReview(runtime, 'finalize-last-visual');
     const malformedFinalization = await runtime.cycleAuto({
       previous_operation_id: 'finalize-last-visual',
     }) as any;
@@ -2992,6 +3118,7 @@ describe('embedded Photoshop Guard', () => {
     expect(executeSpy.mock.calls.filter(call => call[0] === 'photoshop_execute_visual_microplan').length)
       .toBe(visualCallsAfterFirst);
 
+    await deliverFixtureReview(runtime, 'compact-model-pass-1');
     const finalized = await runtime.cycleAuto({
       previous_operation_id: 'compact-model-pass-1',
       previous_observation: {
@@ -3107,6 +3234,7 @@ describe('embedded Photoshop Guard', () => {
     expect(listDocumentsCalls).toBe(1);
 
     listDocumentsCalls = 0;
+    await deliverFixtureReview(runtime, 'compact-next-pass-1');
     const continued = await runtime.cycleAuto({
       previous_operation_id: 'compact-next-pass-1',
       previous_observation: {
@@ -3397,6 +3525,7 @@ describe('embedded Photoshop Guard', () => {
         }],
       };
     });
+    await deliverFixtureReview(runtime, 'multi-region-background-01');
     const passB = await finishAutoCycle(await runtime.cycleAuto({
       previous_operation_id: 'multi-region-background-01',
       previous_observation: {
@@ -3792,6 +3921,7 @@ describe('embedded Photoshop Guard', () => {
     expect(setterDeliveries).toBe(1);
     expect(reconcileSpy).not.toHaveBeenCalled();
 
+    await deliverFixtureReview(runtime, '13a1b-receiverSurface-pass');
     const finalized = await runtime.cycleAuto({
       previous_operation_id: '13a1b-receiverSurface-pass',
       previous_observation: {
@@ -3833,6 +3963,7 @@ describe('embedded Photoshop Guard', () => {
     }) as any;
     expect(first.preview.sha256).toBe(after.sha256);
 
+    await deliverFixtureReview(runtime, 'compact-invalid-close');
     const rejected = await runtime.cycleAuto({
       previous_operation_id: 'compact-invalid-close',
       previous_observation: {
@@ -3869,9 +4000,7 @@ describe('embedded Photoshop Guard', () => {
       goal: 'Create a visible fixture for exact review delivery recovery',
       scale: 'global',
     }) });
-    runtime.store.recordVisualDeliveryReceipt(operationId, {
-      expected_roles: ['after'], delivered: [], undelivered_roles: ['after'], delivery_complete: false,
-    });
+    expect(runtime.store.read(operationId).visual_delivery).toBeUndefined();
     // Persisted failures from the retired local reviewer must not override a new pixel observation.
     runtime.store.write({ ...runtime.store.read(operationId), artistic_evaluation_required: true,
       artistic_evaluation: { status: 'unavailable', reason: 'old evaluator timeout' } });
@@ -3897,7 +4026,7 @@ describe('embedded Photoshop Guard', () => {
         review_operation_id: operationId,
         review_arguments: { operation_id: operationId },
         read_only: true, mutation_replayed: false, next_mutation_dispatched: false,
-        bound_whole_sha256: after.sha256, undelivered_roles: ['after'],
+        bound_whole_sha256: after.sha256, undelivered_roles: ['after', 'before'],
       });
       expect(body.next_required_action).toContain('photoshop_guard_review_image');
       expect(body.next_required_action).toContain(operationId);
@@ -3931,6 +4060,52 @@ describe('embedded Photoshop Guard', () => {
     expect(oldEvaluationOverride).not.toHaveBeenCalled();
   });
 
+  it('requires fresh exact delivery after loss of generation proof, then closes a valid observation once even if the next pass is rejected', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'embedded-guard-generation-loss-'));
+    dirs.push(dir);
+    const { registry, after } = fakeRegistry(dir);
+    const mutation = vi.spyOn(registry.get('photoshop_set_layer_opacity')!, 'handler');
+    const preview = vi.spyOn(registry.get('photoshop_get_preview')!, 'handler');
+    const runtime = runtimeFor(registry, dir);
+    const tools = createGuardTools(runtime);
+    const cycle = tools.find(def => def.tool.name === 'photoshop_guard_cycle_auto')!.handler;
+    const review = tools.find(def => def.tool.name === 'photoshop_guard_review_image')!.handler;
+    const id = 'generation-loss-prior';
+    const next_pass = compactPassFromOperation({ id, tool: 'photoshop_set_layer_opacity',
+      args: { document_id: 42, opacity: 51 }, goal: 'Paint an exact visual fixture', scale: 'global' });
+    const known = { reviewContextId: 'chat-a', reviewContextGeneration: 'a'.repeat(64) };
+    const unknown = { reviewContextId: 'chat-a' };
+    const first = await withToolExecutionContext(known, () => cycle({ next_pass }));
+    expect(first.content.some(item => item.type === 'image')).toBe(true);
+    expect(runtime.store.read(id).visual_delivery).toMatchObject({ delivery_complete: true, review_context_generation: known.reviewContextGeneration });
+    const closure = { previous_operation_id: id, previous_observation: compactObservationFromVerdict(critic()) };
+    const invalid = { ...next_pass, request_key: 'generation-loss-next', goal: '' };
+    const readBody = (result: any) => JSON.parse(result.content[0].text);
+    const previewCount = preview.mock.calls.length;
+    const blocked = readBody(await withToolExecutionContext(unknown, () => cycle({ ...closure, next_pass: invalid })));
+    expect(blocked.delivery_recovery).toMatchObject({ mutation_replayed: false, next_mutation_dispatched: false, bound_whole_sha256: after.sha256 });
+    expect(blocked.closed_previous.closed).toBe(false);
+    expect(runtime.store.read(id).verdict).toBeUndefined();
+    expect(runtime.store.read(id).operation_ack).toBeUndefined();
+    const redelivery = await withToolExecutionContext(unknown, () => review({ operation_id: id,
+      force_redelivery: true, redelivery_reason: 'images-unavailable' }));
+    expect(redelivery.content.some(item => item.type === 'image')).toBe(true);
+    expect(readBody(redelivery).delivery.delivery_complete).toBe(true);
+    const closed = readBody(await withToolExecutionContext(unknown, () => cycle({ ...closure, next_pass: invalid })));
+    expect(closed.closed_previous).toMatchObject({ closed: true, operation_id: id });
+    expect(closed.preflight_rejection).toBeDefined();
+    const terminal = runtime.store.read(id);
+    expect(terminal.verdict.target_resolved).toBe('yes');
+    expect(terminal.operation_ack).toBeDefined();
+    expect(runtime.store.read('generation-loss-next')).toBeUndefined();
+    const repeat = readBody(await withToolExecutionContext(known, () => cycle({ ...closure, next_pass: invalid })));
+    expect(repeat.closed_previous).toMatchObject({ closed: true, operation_id: id });
+    expect(runtime.store.read(id).verdict).toEqual(terminal.verdict);
+    expect(runtime.store.read(id).operation_ack).toEqual(terminal.operation_ack);
+    expect(mutation).toHaveBeenCalledTimes(1);
+    expect(preview).toHaveBeenCalledTimes(previewCount);
+  });
+
   it('fully prevalidates a close-only visual verdict before writing report or acknowledgement', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'embedded-guard-close-only-prevalidate-'));
     dirs.push(dir);
@@ -3954,12 +4129,21 @@ describe('embedded Photoshop Guard', () => {
     delete record.baseline_preview_source_operation_id;
     runtime.store.write(record);
 
+    await deliverFixtureReview(runtime, 'close-only-prevalidate');
     const rejected = await runtime.cycleAuto({
       previous_operation_id: 'close-only-prevalidate',
       previous_observation: compactObservationFromVerdict(critic()),
     }) as any;
 
     expect(rejected.finalization_rejection.errors.join('\n')).toMatch(/visual_comparison_gate/);
+    expect(rejected.finalization_rejection.canonical_next_operation.action).toBe('correct-and-resubmit-cycle');
+    expect(rejected.finalization_rejection.compact_correction_recipe.field_correction_packet).toMatchObject({
+      unaddressable_count: 0,
+      corrections: expect.arrayContaining([
+        expect.objectContaining({ path: 'previous_observation.global_readability' }),
+        expect.objectContaining({ path: 'previous_observation' }),
+      ]),
+    });
     const unchanged = runtime.store.read('close-only-prevalidate')!;
     expect(unchanged.report).toBeUndefined();
     expect(unchanged.operation_ack).toBeUndefined();
@@ -3995,6 +4179,7 @@ describe('embedded Photoshop Guard', () => {
     delete record.baseline_preview_source_operation_id;
     runtime.store.write(record);
     const submitted = compactObservationFromVerdict(critic());
+    await deliverFixtureReview(runtime, 'simple-comparison-advisory');
     const closed = await runtime.cycleAuto({
       previous_operation_id: 'simple-comparison-advisory',
       previous_observation: submitted,
@@ -4085,6 +4270,7 @@ describe('embedded Photoshop Guard', () => {
       throw new Error('synthetic_late_verdict_write_failure');
     }) as any;
 
+    await deliverFixtureReview(runtime, 'close-only-late-failure');
     await expect(runtime.cycleAuto({
       previous_operation_id: 'close-only-late-failure',
       previous_observation: compactObservationFromVerdict(critic()),
@@ -4197,6 +4383,7 @@ describe('embedded Photoshop Guard', () => {
     const originalCloseLatency = runtime.store.closeLatency.bind(runtime.store);
     runtime.store.closeLatency = (() => { throw new Error('synthetic_close_latency_failure'); }) as any;
 
+    await deliverFixtureReview(runtime, 'close-only-latency-failure');
     await expect(runtime.cycleAuto({
       previous_operation_id: 'close-only-latency-failure',
       previous_observation: compactObservationFromVerdict(critic()),
@@ -4227,6 +4414,7 @@ describe('embedded Photoshop Guard', () => {
         scale: 'global',
       }),
     }) as any;
+    await deliverFixtureReview(runtime, 'stale-close-old');
     const second = await runtime.cycleAuto({
       previous_operation_id: 'stale-close-old',
       previous_observation: compactObservationFromVerdict(critic()),
@@ -5332,6 +5520,11 @@ describe('embedded Photoshop Guard', () => {
     expect(resumed.pending_visual_verdict).toEqual({
       operation_id: 'job-visual-lost-result',
       preview_id: 'job-visual-lost-result',
+      delivery_debt: expect.objectContaining({
+        bound_whole_sha256: after.sha256,
+        undelivered_roles: expect.arrayContaining(['after']),
+        mutation_replay_allowed: false,
+      }),
       undo_proof: {
         status: 'unproven',
         source: 'missing-or-inexact-history-receipt',
@@ -5437,6 +5630,7 @@ describe('embedded Photoshop Guard', () => {
     }) as any;
 
     expect(first.significance.execution_effect).toBe('meaningful');
+    await deliverFixtureReview(runtime, 'accepted-but-unresolved');
     await runtime.cycleAuto({
       previous_operation_id: 'accepted-but-unresolved',
       previous_observation: compactObservationFromVerdict({
@@ -5551,6 +5745,7 @@ describe('embedded Photoshop Guard', () => {
       problem_id: 'vehicle-volume', scale: 'medium',
     }) }) as any;
     expect(first.significance.global.decoded_pixels_equal).toBe(true);
+    await deliverFixtureReview(runtime, 'form-noop');
     const closed = await runtime.cycleAuto({ previous_operation_id: 'form-noop', previous_observation: {
       observed: 'The vehicle has become fully modelled; only surface texture remains.', target: 'resolved',
       planner_task_assessment: { status: 'completed', evidence_scope: 'task', evidence: ['Vehicle body is complete.'] },
@@ -5583,6 +5778,7 @@ describe('embedded Photoshop Guard', () => {
       id: 'actual-change', tool: 'photoshop_set_layer_opacity', args: { document_id: 42, opacity: 75 },
       summary: 'Change the requested flat tonal area', purpose: 'Preserve the explicitly simple finish', scale: 'medium',
     }) });
+    await deliverFixtureReview(runtime, 'actual-change');
     const closed = await runtime.cycleAuto({ previous_operation_id: 'actual-change', previous_observation: {
       observed: 'The requested flat tonal adjustment is visible.', target: 'resolved',
     } }) as any;
@@ -5678,6 +5874,7 @@ describe('embedded Photoshop Guard', () => {
         scale: 'global',
       }),
     });
+    await deliverFixtureReview(runtime, 'perspective-structural-source');
     await runtime.cycleAuto({
       previous_operation_id: 'perspective-structural-source',
       previous_observation: {
@@ -5743,6 +5940,7 @@ describe('embedded Photoshop Guard', () => {
       }),
     }) as any;
 
+    await deliverFixtureReview(runtime, 'uncertain-recognition');
     await runtime.cycleAuto({
       previous_operation_id: 'uncertain-recognition',
       previous_observation: compactObservationFromVerdict({

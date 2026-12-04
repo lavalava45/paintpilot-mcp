@@ -197,4 +197,17 @@ describe('unified artistic-operation execution contract', () => {
     expect(visible.method.id).toBe('installed-brush-preset');
     expect(smooth.method.id).toBe('region-block-in');
   });
+
+  it('does not fall back to a technically available but incompatible line when mass methods are exhausted', () => {
+    const tools = registry([
+      'photoshop_paint_regions', 'photoshop_paint_strokes',
+      'photoshop_set_brush', 'photoshop_list_brush_presets', 'photoshop_select_brush_preset',
+    ]);
+    expect(() => compileArtisticOperation(tools, {
+      visualIntent: 'mass', impactClass: 'construct',
+      preferredMethodId: 'hard-brush-line',
+      avoidMethodIds: ['installed-brush-preset', 'region-block-in'],
+      documentId: 42, runtimeRevision,
+    })).toThrow('No available method for visual_intent=mass, impact_class=construct');
+  });
 });

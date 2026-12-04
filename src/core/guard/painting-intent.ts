@@ -75,7 +75,7 @@ const CORE_FIELDS = ['request_key', 'problem_id', 'document_id', 'goal', 'artist
   'target_owner_id', 'region', 'region_bounds', 'action', 'scale', 'visual_intent', 'material_role',
   'preferred_method_id', 'preferred_brush_role', 'brush_use_reason', 'preserve', 'addresses_primary_mismatch',
   'addresses_problem_id', 'addresses_problem_ids', 'change_domains', 'deferred_from_operation_id', 'actions', 'stage',
-  'stage_reset', 'impact_class', 'construction_role', 'material_response'];
+  'stage_reset', 'impact_class', 'construction_role', 'material_response', 'edges'];
 const ACCEPTED_FIELDS = new Set<string>([...CORE_FIELDS, ...PAINTING_INTENT_CONTRACT_FIELDS]);
 
 export interface PaintingIntent extends Partial<Record<PaintingIntentContractField, Record<string, unknown>>> {
@@ -108,6 +108,7 @@ export interface PaintingIntent extends Partial<Record<PaintingIntentContractFie
    * regions, transforms or colors.
    */
   actions?: Array<Record<string, unknown>>;
+  edges?: Array<Record<string, unknown>>;
 
   /**
    * Advanced semantic overrides are accepted only when the artistic decision
@@ -224,6 +225,9 @@ export function parsePaintingIntent(value: unknown): PaintingIntent {
   if (raw.actions !== undefined && !Array.isArray(raw.actions)) {
     errors.push(new PaintingIntentError('painting_intent_actions_invalid', 'PaintingIntent actions must be an array when supplied.'));
   }
+  if (raw.edges !== undefined && !Array.isArray(raw.edges)) {
+    errors.push(new PaintingIntentError('painting_intent_edges_invalid', 'PaintingIntent edges must be an array when supplied.', { path: 'painting_intent.edges' }));
+  }
 
   let problemLinks: string[] = [];
   try { problemLinks = normalizeProblemLinks(raw.addresses_problem_id, raw.addresses_problem_ids); }
@@ -271,6 +275,7 @@ export function parsePaintingIntent(value: unknown): PaintingIntent {
     ...(Array.isArray(raw.actions)
       ? { actions: structuredClone(raw.actions) as Array<Record<string, unknown>> }
       : {}),
+    ...(Array.isArray(raw.edges) ? { edges: structuredClone(raw.edges) as Array<Record<string, unknown>> } : {}),
     ...(nonEmptyText(raw.stage) ? { stage: nonEmptyText(raw.stage) } : {}),
     ...(raw.stage_reset && typeof raw.stage_reset === 'object' && !Array.isArray(raw.stage_reset)
       ? { stage_reset: structuredClone(raw.stage_reset) as Record<string, unknown> }

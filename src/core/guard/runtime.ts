@@ -1,8 +1,10 @@
 import { documentArtisticDebt } from './document-artistic-debt.js';
+import { semanticRetryWitness, nativeRetryWitness } from './semantic-retry.js';
+import { freshDocumentInventory } from './document-inventory.js';
 import { provesEmptyLayerSetup } from './empty-layer-setup-recovery.js';
 import { nativeLayers, projectFileIdentity } from './project-checkpoint.js';
 import { deploymentHealth, RUNNING_DEPLOYMENT } from '../deployment-health.js';
-import { getUxpBridgeHealthSnapshot } from '../../platform/uxp-bridge-server.js';
+import { getUxpBridgeHealthSnapshot, assertNoUnresolvedLegacyBrushProbes } from '../../platform/uxp-bridge-server.js';
 import fs from 'node:fs';
 import { artisticEvaluationFingerprint, type ArtisticEvaluator, type ArtisticEvaluation } from './artistic-evaluator.js';
 import path from 'node:path';
@@ -19,11 +21,15 @@ import {
   cancelUxpStableCommandIfQueued,
   getUxpBridgeReadiness,
   invokeUxpGetState,
+  invokeUxpListLayers,
+  invokeUxpGetBrushSettings,
   invokeUxpProbeMediaBrush,
   probeUxpStableCommandReceipt,
 } from '../../platform/uxp-bridge-client.js';
 import { readBrushPackRecord, resolveBrushPackRecordDirectory } from '../brush-pack.js';
-import { writeBrushProbeReceipt } from '../brush-pack-profile.js';
+import { writeBrushProbeReceipt, assertUniqueInstalledPreset, listStampMotifProfiles, assertCurrentBrushProfileEvidence, readBrushProbeReceipt, hasProfileBackedPreflight, assertCurrentBrushPreflight, verifiedBrushProbeExecution, verifiedBrushFootprintExecution, brushFootprintCatalogSha, resolveFootprintBinding, planFootprints } from '../brush-pack-profile.js';
+import { observeBrushInventory } from '../brush-inventory-observation.js';
+import { brushProbeCommandId, readBrushProbeOperation, writeBrushProbeOperation, assertBrushProbeMigrationReady, assertNoOtherUnresolvedFootprintProbe, normalizeFootprintIntent, isBrushProbeCommandId, terminalBrushProbeFailure, brushProbeCompletionVerified } from '../brush-probe-operation.js';
 import {
   BOOTSTRAP_EXACT_OUTCOME_PROTOCOL,
   SessionStore,
@@ -64,7 +70,8 @@ import {
 } from './async-job.js';
 import { operationNarrative, shouldUseAsyncJob } from './operation-narrative.js';
 import { paintingMethodCapabilities } from '../painting-method-palette.js';
-import { isRegionBlockInStage } from '../visual-microplan.js';
+import { paintTechniqueKeys } from './paint-technique.js';
+import { isRegionBlockInStage, visualMicroPlanMethodClassForStep, visualMicroPlanRequiresBrushPreflight } from '../visual-microplan.js';
 import { prepareProcessVideoCapture, stopProcessVideoCapture } from '../process-video-trace.js';
 import {
   COMPACT_GUARD_PROTOCOL_VERSION,
@@ -228,6 +235,7 @@ export interface EmbeddedGuardRuntimeOptions {
   processVideoTraceEnabled?: boolean;
   uxpReadinessProbe?: typeof getUxpBridgeReadiness;
   uxpStateProbe?: typeof invokeUxpGetState;
+  uxpLayerInventoryProbe?: typeof invokeUxpListLayers;
   uxpCommandReceiptProbe?: typeof probeUxpStableCommandReceipt;
   uxpQueuedCommandCancel?: typeof cancelUxpStableCommandIfQueued;
 }
@@ -384,6 +392,7 @@ export class EmbeddedGuardRuntime {
   private readonly executionLease: ExecutionLease;
   private readonly uxpReadinessProbe: typeof getUxpBridgeReadiness;
   private readonly uxpStateProbe: typeof invokeUxpGetState;
+  private readonly uxpLayerInventoryProbe: typeof invokeUxpListLayers;
   private readonly uxpCommandReceiptProbe: typeof probeUxpStableCommandReceipt;
   private readonly uxpQueuedCommandCancel: typeof cancelUxpStableCommandIfQueued;
   private readonly processVideoTraceEnabled: boolean | undefined;
@@ -416,6 +425,7 @@ export class EmbeddedGuardRuntime {
     this.executionLease = new ExecutionLease(this.executionLeaseFile);
     this.uxpReadinessProbe = options.uxpReadinessProbe ?? getUxpBridgeReadiness;
     this.uxpStateProbe = options.uxpStateProbe ?? invokeUxpGetState;
+    this.uxpLayerInventoryProbe = options.uxpLayerInventoryProbe ?? invokeUxpListLayers;
     this.uxpCommandReceiptProbe = options.uxpCommandReceiptProbe ?? probeUxpStableCommandReceipt;
     this.uxpQueuedCommandCancel = options.uxpQueuedCommandCancel ?? cancelUxpStableCommandIfQueued;
     this.processVideoTraceEnabled = options.processVideoTraceEnabled;
@@ -566,13 +576,25 @@ export class EmbeddedGuardRuntime {
       raw_mutation_bypass_permitted: false };
   }
 
+  private async profilePreflightCurrent(preflight: unknown): Promise<boolean> {
+    if (!hasProfileBackedPreflight(preflight)) return true;
+    if (!recordOrEmpty(preflight).probe_inventory_id) return false;
+    try {
+      assertCurrentBrushPreflight(preflight, { installedInventory: await this.installedBrushInventory() });
+      return true;
+    } catch { return false; }
+  }
+
   async paintReadiness(documentId?: number): Promise<Record<string, unknown>> {
     const readiness = await this.uxpReadinessProbe({});
-    const activeDocumentId = positiveDocumentId(readiness.active_document?.id)
-      ? readiness.active_document!.id
-      : null;
+    const state = readiness.ready && readiness.revision_match
+      ? await this.uxpStateProbe().catch(() => undefined) : undefined;
+    const observed = recordOrEmpty(state?.data?.document);
+    const activeDocumentId = state?.ok === true && positiveDocumentId(observed.id)
+      ? observed.id : null;
     const targetDocumentId = positiveDocumentId(documentId) ? documentId : activeDocumentId;
     const documentStatus = !readiness.ready || !readiness.revision_match
+      || (state?.ok !== true && (positiveDocumentId(readiness.active_document?.id) || targetDocumentId !== null))
       ? 'unavailable'
       : !targetDocumentId
         ? 'missing'
@@ -586,14 +608,15 @@ export class EmbeddedGuardRuntime {
     const paintingProfile = typeof artRun?.painting_profile === 'string'
       ? artRun.painting_profile
       : artRunBound ? 'nontrivial_painting' : null;
-    const brushPreflightComplete = artRun?.brush_preflight?.completed === true;
+    const profileCurrent = await this.profilePreflightCurrent(artRun?.brush_preflight);
+    const brushPreflightComplete = profileCurrent && artRun?.brush_preflight?.completed === true;
     const brushRoleContractActive = paintingProfile === 'nontrivial_painting';
     const identityPending = !!artRun?.document_instance?.identity_pending;
     const documentReady = documentStatus === 'ready' && !identityPending;
     const canSubmitBrushIndependentVisualPass = documentReady && artRunBound;
     const canSubmitBrushDependentVisualPass = documentReady
       && artRunBound
-      && (!brushRoleContractActive || brushPreflightComplete);
+      && profileCurrent && (!brushRoleContractActive || brushPreflightComplete);
 
     let nextRequiredAction = 'photoshop_guard_cycle_auto';
     if (identityPending) {
@@ -606,7 +629,7 @@ export class EmbeddedGuardRuntime {
       nextRequiredAction = 'restore the pinned document as the active Photoshop document before mutation';
     } else if (!artRunBound) {
       nextRequiredAction = 'photoshop_guard_set_art_run';
-    } else if (brushRoleContractActive && !brushPreflightComplete) {
+    } else if (!profileCurrent || (brushRoleContractActive && !brushPreflightComplete)) {
       nextRequiredAction = 'submit a brush-independent visual pass if that matches the artistic need, or complete brush_preflight before photoshop_paint_strokes/photoshop_paint_dabs';
     }
 
@@ -615,7 +638,7 @@ export class EmbeddedGuardRuntime {
       document_id: targetDocumentId,
       active_document_id: activeDocumentId,
       art_run: artRunBound ? 'ready' : 'missing',
-      brush_preflight: brushRoleContractActive
+      brush_preflight: !profileCurrent ? 'stale' : brushRoleContractActive
         ? brushPreflightComplete ? 'ready' : 'missing'
         : artRunBound ? 'not_required' : 'missing',
       painting_profile: paintingProfile,
@@ -694,13 +717,14 @@ export class EmbeddedGuardRuntime {
       : positiveDocumentId(readiness.active_document?.id)
         ? readiness.active_document!.id
         : null;
-    const activeLayerId = positiveDocumentId(stateLayer.id) ? stateLayer.id : null;
     const documentMatches = activeDocumentId === documentId;
+    const activeLayerId = documentMatches && positiveDocumentId(stateLayer.id) ? stateLayer.id : null;
     const brushPreflight = artRun.brush_preflight && typeof artRun.brush_preflight === 'object'
       ? artRun.brush_preflight as Record<string, unknown>
       : undefined;
     const profile = typeof artRun.painting_profile === 'string' ? artRun.painting_profile : null;
-    const brushRoles = Array.isArray(brushPreflight?.roles)
+    const profileCurrent = await this.profilePreflightCurrent(brushPreflight);
+    const brushRoles = profileCurrent && Array.isArray(brushPreflight?.roles)
       ? brushPreflight.roles.map((role) => {
           const row = role && typeof role === 'object' && !Array.isArray(role)
             ? role as Record<string, unknown>
@@ -767,9 +791,10 @@ export class EmbeddedGuardRuntime {
       document_id: documentId,
       active_document_id: activeDocumentId,
       active_layer_id: activeLayerId,
-      active_layer_name: typeof stateLayer.name === 'string' ? stateLayer.name : null,
+      active_layer_name: documentMatches && typeof stateLayer.name === 'string' ? stateLayer.name : null,
       painting_profile: profile,
       brush_preflight: brushPreflight ?? null,
+      brush_profile_current: profileCurrent,
       brush_pack_policy: artRun.brush_pack_policy ?? null,
       profile_transition: artRun.profile_transition ?? null,
     };
@@ -799,9 +824,9 @@ export class EmbeddedGuardRuntime {
         active_document_id: activeDocumentId,
         document_matches: documentMatches,
         active_layer_id: activeLayerId,
-        active_layer_name: typeof stateLayer.name === 'string' ? stateLayer.name : null,
+        active_layer_name: documentMatches && typeof stateLayer.name === 'string' ? stateLayer.name : null,
         layer_target_status: activeLayerId ? 'pinned' : 'unavailable',
-        layer_target_reason: activeLayerId ? null : stateProbe.error ?? 'active_layer_identity_unavailable',
+        layer_target_reason: activeLayerId ? null : !documentMatches ? 'active_document_mismatch' : stateProbe.error ?? 'active_layer_identity_unavailable',
       },
       painting_profile: profile,
       supported_semantic_methods: supportedMethods,
@@ -810,7 +835,8 @@ export class EmbeddedGuardRuntime {
       brush_pack_policy: artRun.brush_pack_policy ?? null,
       preparation_facts: {
         art_run_bound: typeof artRun.process_dir === 'string' && artRun.process_dir.length > 0,
-        brush_preflight_completed: brushPreflight?.completed === true,
+        brush_preflight_completed: profileCurrent && brushPreflight?.completed === true,
+        brush_profile_current: profileCurrent,
         brush_inventory_observed: brushPreflight?.inventory_observed === true,
         brush_inventory_total: typeof brushPreflight?.inventory_total === 'number' ? brushPreflight.inventory_total : null,
         profile_transition: artRun.profile_transition ?? null,
@@ -876,13 +902,18 @@ export class EmbeddedGuardRuntime {
     }
     return {
       ...status,
-      paint_readiness: await this.paintReadiness(),
+      paint_readiness: await this.paintReadiness(documentId),
       capability_snapshots: snapshots,
     };
   }
 
   async artRunWithCapabilitySnapshot(input: Record<string, unknown>): Promise<Record<string, unknown>> {
     const documentId = Number(input.document_id);
+    const profileBacked = hasProfileBackedPreflight(input.brush_preflight);
+    if (profileBacked) {
+      if (!recordOrEmpty(input.brush_preflight).probe_inventory_id) throw new Error('brush_profile_preflight_inventory_stale_or_unverified');
+      assertCurrentBrushPreflight(input.brush_preflight, { installedInventory: await this.installedBrushInventory() });
+    }
     let runtimeInstanceWitness: string | undefined;
     if (positiveDocumentId(documentId)) {
       const readiness = await this.uxpReadinessProbe({ forceRefresh: true });
@@ -911,7 +942,7 @@ export class EmbeddedGuardRuntime {
     const brushPreflight = input.brush_preflight && typeof input.brush_preflight === 'object' && !Array.isArray(input.brush_preflight)
       ? {
           ...(input.brush_preflight as Record<string, unknown>),
-          ...(runtimeInstanceWitness ? { runtime_instance_witness: runtimeInstanceWitness } : {}),
+          ...(!profileBacked && runtimeInstanceWitness ? { runtime_instance_witness: runtimeInstanceWitness } : {}),
         }
       : input.brush_preflight;
     const response = this.artRun({
@@ -1013,11 +1044,17 @@ export class EmbeddedGuardRuntime {
       const saved = this.store.paintingState().documents?.[String(documentId)];
       const opened = saved?.document_instance?.bootstrap_operation_id
         ? this.store.read(saved.document_instance.bootstrap_operation_id) : undefined;
-      if (opened?.tool === 'photoshop_open_image' && (!saved.project_checkpoint_restore || !saved.current_frame)
+      if (opened?.tool === 'photoshop_open_image' && (!saved.project_checkpoint_restore || !saved.current_frame
+        || saved.project_recovery?.status === 'blocked' || opened.project_recovery?.status === 'blocked')
         && this.store.projectCheckpointForFile(opened.args?.filePath)) {
         const release = this.executionLease.acquire('photoshop_guard_resume_project');
-        const unlock = this.store.lock();
-        try { await this.finalizeProjectPersistence(opened); } finally { unlock(); release(); }
+        let unlock: (() => void) | undefined;
+        try {
+          unlock = this.store.lock();
+          await this.finalizeProjectPersistence(opened);
+        } finally {
+          try { unlock?.(); } finally { release(); }
+        }
       }
     }
     const project = (result: Record<string, unknown>) => input.projection === undefined ? result : {
@@ -1141,11 +1178,20 @@ export class EmbeddedGuardRuntime {
         throw new Error('document_identity_saved_frame_unavailable: no verified frame to compare; state remains preserved');
       }
       const record = this.store.read(frame.operation_id);
-      const steps = Array.isArray(record?.args?.steps) ? record.args.steps : [];
-      const capture = [...steps].reverse().find((step: any) => step.tool === 'photoshop_get_preview');
-      const previewArgs = { ...(capture?.args ?? record?.preview_args ?? {}), document_id: documentId, include_image: true };
-      delete previewArgs.focus_region;
-      delete previewArgs.materialize_path; // Never overwrite the saved comparison frame.
+      if (record?.preview && record.preview.sha256 !== frame.sha256)
+        throw new Error('document_identity_saved_frame_unavailable: retained operation and frame hashes disagree');
+      const captureSpec = this.store.anchorPreviewCaptureSpec(record);
+      if (!captureSpec && (record?.resolved?.preview_id || record?.preview?.capture_spec !== undefined || record?.project_recovery?.checkpoint))
+        throw new Error('document_identity_capture_spec_unverified: retained capture provenance is missing or inconsistent; do not substitute a prior accepted frame');
+      // Only ordinary legacy records may use their original partial request;
+      // a reconciled frame must never fall back to the interrupted pass.
+      const legacySteps = Array.isArray(record?.args?.steps) ? record.args.steps : [];
+      const legacyCapture = [...legacySteps].reverse().find((step: any) => step.tool === 'photoshop_get_preview');
+      const legacyArgs = record?.tool === 'photoshop_get_preview' ? record.args : legacyCapture?.args ?? record?.preview_args;
+      const previewArgs: Record<string, unknown> = { ...(captureSpec ?? {
+        ...(legacyArgs?.max_dimension_px !== undefined ? { max_dimension_px: legacyArgs.max_dimension_px } : {}),
+        ...(legacyArgs?.quality !== undefined ? { quality: legacyArgs.quality } : {}),
+      }), document_id: documentId, include_image: true };
       // Older retained frames may lack preview_args; the ordinary preview default
       // (1024 px) differs from the recorder's 1000 px frame. Match the verified
       // saved JPEG's actual dimensions before comparing its exact byte hash.
@@ -1158,7 +1204,7 @@ export class EmbeddedGuardRuntime {
       const liveSha = image?.type === 'image' ? createHash('sha256').update(Buffer.from(image.data, 'base64')).digest('hex') : null;
       if (preview.isError || liveSha !== frame.sha256) {
         const response = preview.content.find(item => item.type === 'text');
-        throw new Error(`document_identity_frame_mismatch: fresh pixels do not exactly match the saved frame; work is preserved, recovery is not accepted; preview_max_dimension=${String(previewArgs.max_dimension_px)}; preview_quality=${String(previewArgs.quality)}; live_sha=${liveSha ?? 'missing'}; preview_error=${preview.isError === true}; response=${response?.type === 'text' ? response.text.slice(0, 500) : 'none'}`);
+        throw new Error(`document_identity_frame_mismatch: fresh pixels do not exactly match the saved frame; work is preserved, recovery is not accepted; frame_operation_id=${frame.operation_id}; expected_sha=${frame.sha256}; preview_max_dimension=${String(previewArgs.max_dimension_px)}; preview_quality=${String(previewArgs.quality ?? 8)}; live_sha=${liveSha ?? 'missing'}; preview_error=${preview.isError === true}; response=${response?.type === 'text' ? response.text.slice(0, 500) : 'none'}`);
       }
       const layersResult = await this.invoke('photoshop_get_layers', { document_id: documentId }, 5_000);
       const bodies: Record<string, unknown>[] = parseTexts(layersResult);
@@ -1197,7 +1243,7 @@ export class EmbeddedGuardRuntime {
       this.store.confirmDocumentSession(documentId, document?.instanceWitness, frame.sha256);
       this.capabilitySnapshotCache.delete(documentId);
       return project({ ...this.resume(documentId), identity_recovery: { status: 'confirmed', state_preserved: true, frame_sha256: frame.sha256 } });
-    } finally { unlock?.(); release(); }
+    } finally { try { unlock?.(); } finally { release(); } }
   }
 
   async handleUxpBridgeEvent(event: {
@@ -1214,18 +1260,24 @@ export class EmbeddedGuardRuntime {
     if (event.controlled === true) {
       return { handled: true, ignored: true, reason: 'guard_controlled_close', document_id: documentId };
     }
-    return this.store.abandonClosedDocument(documentId, {
+    const closed = this.store.abandonClosedDocument(documentId, {
       evidence_mode: 'uxp_document_close_notification',
       source: 'photoshop_uxp_notification',
       observed_at: event.observed_at,
       command_id: event.command_id,
       document_instance_witness: event.document_instance_witness,
     });
+    if (closed.reason === 'document_close_identity_unverified') {
+      const confirmed = await this.autoAbandonMissingDocuments('unverified_uxp_close_notification', undefined, documentId);
+      return confirmed.find(item => item.document_id === documentId && item.abandoned === true) ?? closed;
+    }
+    return closed;
   }
 
   private async autoAbandonMissingDocuments(
     source: string,
-    projectionContext?: GuardProjectionContext
+    projectionContext?: GuardProjectionContext,
+    onlyDocumentId?: number
   ): Promise<Array<Record<string, unknown>>> {
     const records = projectionContext?.records ?? this.store.records();
     const state = projectionContext?.paintingState ?? this.store.paintingState();
@@ -1248,38 +1300,42 @@ export class EmbeddedGuardRuntime {
       const lifecycle = doc.workflow_lifecycle as Record<string, unknown> | undefined;
       if (lifecycle?.status === 'active' || doc.pending_rollback) candidateIds.add(documentId);
     }
+    if (onlyDocumentId !== undefined) {
+      for (const id of candidateIds) if (id !== onlyDocumentId) candidateIds.delete(id);
+    }
     if (!candidateIds.size) return [];
+    // A read can yield while another host event or operation establishes a
+    // new instance. Never apply absence evidence to that newer state.
+    const barriers = new Map([...candidateIds].map(id => [id, this.store.visualBarrier(id)]));
+    const candidateRecords = (all: Record<string, any>[], documentId: number) =>
+      all.filter(row => Number(row.args?.document_id) === documentId && !isGuardReadTool(row.tool))
+        .map(row => ({ id: row.id, sequence: row.sequence, phase: row.phase, execution: row.execution,
+          resolved: row.resolved, report: row.report, operation_ack: row.operation_ack, verdict: row.verdict }));
+    const stillSameCandidate = (documentId: number) => {
+      const previous = state.documents?.[String(documentId)];
+      const current = this.store.artRunState(documentId, undefined);
+      return JSON.stringify(previous?.document_instance ?? null) === JSON.stringify(current?.document_instance ?? null)
+        && JSON.stringify(previous?.workflow_lifecycle ?? null) === JSON.stringify(current?.workflow_lifecycle ?? null)
+        && fingerprint(previous?.pending_rollback ?? null) === fingerprint(current?.pending_rollback ?? null)
+        && fingerprint(barriers.get(documentId) ?? null) === fingerprint(this.store.visualBarrier(documentId) ?? null)
+        && fingerprint(candidateRecords(records, documentId)) === fingerprint(candidateRecords(this.store.records(), documentId));
+    };
     const readiness = await this.uxpReadinessProbe({ forceRefresh: true });
     if (!(readiness.ready && readiness.revision_match && readiness.plugin_connected)) return [];
     const activeDocumentId = Number(readiness.active_document?.id);
     if (positiveDocumentId(activeDocumentId)) candidateIds.delete(activeDocumentId);
     if (!candidateIds.size) return [];
-    if (readiness.document_count === 0) {
-      return [...candidateIds].map(documentId => this.store.abandonClosedDocument(documentId, {
-        evidence_mode: 'bridge_registration_document_count_zero',
-        source,
-        observed_at: new Date().toISOString(),
-      }));
-    }
+    // The registration count is a cached observation, even after forceRefresh.
+    // Only a fresh, validated inventory can authorize terminal abandonment.
     let result: ToolResult;
     try { result = await this.invoke('photoshop_list_documents', {}, 5_000); }
     catch { return []; }
-    const body = parseTexts(result).find((item: any) =>
-      Array.isArray(item?.documents)
-      || Array.isArray((item?.details as Record<string, unknown> | undefined)?.documents)
-    ) as Record<string, unknown> | undefined;
-    if (!body || result.isError === true || body.ok === false) return [];
-    const details = body.details && typeof body.details === 'object' && !Array.isArray(body.details)
-      ? body.details as Record<string, unknown>
-      : undefined;
-    const documents = Array.isArray(body.documents)
-      ? body.documents
-      : Array.isArray(details?.documents) ? details.documents : [];
-    const openIds = new Set(documents.map((document: any) => Number(document?.id ?? document?.document_id))
-      .filter((id: number) => positiveDocumentId(id)));
+    const ids = result.isError === true ? undefined : freshDocumentInventory(parseTexts(result));
+    if (!ids) return [];
+    const openIds = new Set(ids);
     const abandoned = [];
     for (const documentId of candidateIds) {
-      if (openIds.has(documentId)) continue;
+      if (openIds.has(documentId) || !stillSameCandidate(documentId)) continue;
       abandoned.push(this.store.abandonClosedDocument(documentId, {
         evidence_mode: 'fresh_documents_absence',
         source,
@@ -1368,7 +1424,9 @@ export class EmbeddedGuardRuntime {
     const layersResult = await this.invoke('photoshop_get_layers', { document_id: documentId }, 30_000);
     const previewResult = await this.invoke('photoshop_get_preview', this.materializeArguments('photoshop_get_preview',
       { ...captureArgs, document_id: documentId, include_image: false }, `checkpoint-preview-${randomUUID()}`), 30_000);
+    if (previewResult.isError || parseTexts(previewResult).some((body: Record<string, unknown>) => body.ok === false)) throw Error('project_checkpoint_preview_failed');
     const preview = bindPreviewDocument(previewOf(previewResult), documentId);
+    if (!preview || projectFileIdentity(preview.materialized_path).sha256 !== preview.sha256) throw Error('project_checkpoint_preview_bytes_mismatch');
     const after = await this.uxpStateProbe();
     const afterDocument = after.data?.document as Record<string, any> | undefined;
     if (!preview || after.ok !== true || Number(afterDocument?.id) !== documentId
@@ -1385,7 +1443,10 @@ export class EmbeddedGuardRuntime {
         const documentId = Number(record.args.document_id);
         const frame = this.store.paintingState().documents?.[String(documentId)]?.current_frame;
         const source = frame?.operation_id ? this.store.read(frame.operation_id) : undefined;
-        if (!source?.preview) return record; // Plain unconfigured PSD save remains legal.
+        if (!source?.preview) {
+          if (this.store.projectDirectory(documentId)) throw Error('project_checkpoint_current_frame_unavailable');
+          return record; // Plain unconfigured PSD save remains legal.
+        }
         const captureArgs = source.project_recovery?.checkpoint
           ? this.store.loadProjectCheckpoint(source.project_recovery.checkpoint).capture_args
           : this.store.anchorPreviewCaptureSpec(source)
@@ -1397,12 +1458,16 @@ export class EmbeddedGuardRuntime {
       }
       return this.store.read(record.id);
     }
-    if (record.tool !== 'photoshop_open_image' || record.project_recovery?.status === 'verified') return record;
+    if (record.tool !== 'photoshop_open_image') return record;
+    const documentId = Number(record.bootstrap_outcome?.document_id);
+    const restoredState = this.store.artRunState(documentId, undefined);
+    if (record.project_recovery?.status === 'verified'
+      && restoredState?.project_checkpoint_restore?.operation_id === record.id && restoredState.current_frame) return record;
     const known = this.store.projectCheckpointForFile(record.args?.filePath);
     if (!known) return record; // An external image starts an explicit new run normally.
-    const documentId = Number(record.bootstrap_outcome?.document_id);
     try {
-      if (!known.reference || !known.checkpoint) throw Error('project_checkpoint_missing: this older save has no verified project checkpoint; its old numeric bindings cannot be adopted');
+      if (known.checkpoint_error) throw Error(known.checkpoint_error);
+      if (!known.reference || !known.checkpoint) throw Error('project_checkpoint_missing: this save has no verified project checkpoint; its old numeric bindings cannot be adopted');
       const observation = await this.captureProjectObservation(documentId, known.checkpoint.capture_args, record.args.filePath);
       return this.store.restoreProjectCheckpoint(record.id, known.reference, observation);
     } catch (error) {
@@ -1428,42 +1493,184 @@ export class EmbeddedGuardRuntime {
     }
   }
 
-  async brushPackProbe(input: Record<string, unknown>): Promise<Record<string, unknown>> {
+  async installedBrushInventory() {
+    return observeBrushInventory(this.uxpReadinessProbe);
+  }
+
+  async brushPackProbe(input: Record<string, unknown>, recoveryOnly = false): Promise<Record<string, unknown>> {
     const brushPackId = typeof input.brush_pack_id === 'string' ? input.brush_pack_id.trim() : '';
     const presetName = typeof input.preset_name === 'string' ? input.preset_name.trim() : '';
     const occurrenceIndex = Number(input.occurrence_index);
-    if (!brushPackId || !presetName || !Number.isSafeInteger(occurrenceIndex) || occurrenceIndex < 0) {
-      throw new Error('brush_pack_probe requires brush_pack_id, preset_name and non-negative occurrence_index');
+    const probeAttempt = input.probe_attempt ?? 0;
+    const footprintOnly = input.footprint_only === true;
+    if (footprintOnly && input.brush_pack_id !== undefined) throw new Error('brush_footprint_installed_only');
+    if ((input.brush_pack_id !== undefined && !brushPackId) || !presetName
+      || typeof input.occurrence_index !== 'number' || !Number.isSafeInteger(occurrenceIndex) || occurrenceIndex < 0) {
+      throw new Error('brush_pack_probe requires preset_name and non-negative occurrence_index; optional brush_pack_id must be valid');
     }
+    if (typeof probeAttempt !== 'number' || !Number.isSafeInteger(probeAttempt) || probeAttempt < 0 || probeAttempt > 8)
+      throw new Error('brush_pack_probe_attempt_invalid');
     const recordDirectory = resolveBrushPackRecordDirectory();
-    const pack = readBrushPackRecord(recordDirectory, brushPackId);
-    if (!pack || pack.ingestion_status !== 'imported') throw new Error('brush_pack_probe_requires_imported_pack');
-    const attributed = (pack.attributed_presets ?? []).some(row =>
-      row.name === presetName && row.occurrence_index === occurrenceIndex
-    );
-    if (!attributed) throw new Error(`brush_pack_probe_preset_not_attributed: ${presetName}#${occurrenceIndex}`);
+    if (brushPackId && !recoveryOnly) {
+      const pack = readBrushPackRecord(recordDirectory, brushPackId);
+      if (!pack || pack.ingestion_status !== 'imported') throw new Error('brush_pack_probe_requires_imported_pack');
+      const attributed = (pack.attributed_presets ?? []).some(row =>
+        row.name === presetName && row.occurrence_index === occurrenceIndex
+      );
+      if (!attributed) throw new Error(`brush_pack_probe_preset_not_attributed: ${presetName}#${occurrenceIndex}`);
+    }
 
     let releaseExecution: (() => void) | undefined;
     try {
       releaseExecution = this.executionLease.acquire('photoshop_guard_brush_pack_profile');
-      const commandId = `brush-probe:${createHash('sha256').update(JSON.stringify({
-        probe_contract_revision: 2, // v1 cached errors predated unattributed diagnostic samples.
-        brush_pack_id: brushPackId,
-        preset_name: presetName,
-        occurrence_index: occurrenceIndex,
-        bridge_revision: UXP_BRIDGE_REVISION,
-      })).digest('hex')}`;
-      const result = await invokeUxpProbeMediaBrush({ preset_name: presetName }, commandId);
-      if (!result.ok || !result.data) {
-        throw new Error(result.error ?? `brush_pack_probe_failed:${commandId}`);
+      const commandIdFor = (attempt: number) => brushProbeCommandId(presetName, occurrenceIndex, attempt);
+      const commandId = commandIdFor(probeAttempt);
+      let operation = readBrushProbeOperation(recordDirectory, commandId);
+      if (recoveryOnly && !operation) throw new Error('brush_probe_recovery_admission_missing:' + commandId);
+      if (operation && !!operation.footprint_only !== footprintOnly)
+        throw new Error(`brush_probe_mode_conflict:${commandId}`);
+      const footprintIntent = footprintOnly && (!operation || operation.footprint_intent !== undefined)
+        ? normalizeFootprintIntent(input.footprint_intent) : undefined;
+      if (operation?.footprint_intent !== undefined && operation.footprint_intent !== footprintIntent)
+        throw new Error(`brush_footprint_search_binding_conflict:${commandId}`);
+      const matchingReceipt = (receipt: Awaited<ReturnType<typeof probeUxpStableCommandReceipt>>) =>
+        receipt.status === 'receipt' && receipt.receipt.protocol === 'photoshop.uxp.command_receipt.v1' && receipt.receipt.command_id === commandId
+          && receipt.receipt.action === 'probe_media_brush' ? receipt.receipt : undefined;
+      if (operation && operation.brush_pack_id !== (brushPackId || null))
+        throw new Error(`brush_probe_source_conflict:${commandId}`);
+      if (!operation && probeAttempt > 0) {
+        const previous = readBrushProbeOperation(recordDirectory, commandIdFor(probeAttempt - 1));
+        if (previous?.state !== 'completed')
+          throw new Error('brush_pack_reprobe_requires_completed_previous_probe');
       }
-      const preview = recordOrEmpty(result.data.preview);
+      if (!operation) {
+        assertBrushProbeMigrationReady(recordDirectory);
+        assertNoUnresolvedLegacyBrushProbes();
+      }
+      if (!recoveryOnly) assertNoOtherUnresolvedFootprintProbe(recordDirectory, commandId);
+      // Completed journal entries survive the bridge's bounded receipt TTL.
+      // Return the original evidence, never attribute it to today's inventory.
+      if (operation?.state === 'completed') {
+        if (operation.result.ok === false) return { ...operation.result, replay: true };
+        const current = await this.installedBrushInventory().catch(() => undefined);
+        const fresh = current?.id === operation.inventory_id
+          && operation.bridge_revision === UXP_BRIDGE_REVISION && operation.runtime_revision === RUNTIME_STATE_VERSION;
+        const wasEligible = operation.result.preflight_eligible === true;
+        let eligible = fresh && wasEligible;
+        if (eligible) {
+          try {
+            const receipt = readBrushProbeReceipt(commandId, { recordDirectory });
+            if (!receipt) throw new Error('brush_probe_receipt_missing');
+            assertCurrentBrushProfileEvidence(receipt, { recordDirectory, installedInventory: current });
+          } catch { eligible = false; }
+        }
+        const footprintEligible = fresh && operation.result.footprint_eligible === true
+          && verifiedBrushFootprintExecution(operation.result, operation.preset_name);
+        return { ...operation.result, replay: true, profile_current: eligible,
+          ...(operation.footprint_only ? { footprint_eligible: footprintEligible } : {}),
+          ...(!eligible ? { preflight_eligible: false } : {}),
+          ...(!fresh || (wasEligible && !eligible) || (operation.footprint_only && operation.result.footprint_eligible === true && !footprintEligible) ? { classification_status: 'stale' } : {}) };
+      }
+      const prior = await this.uxpCommandReceiptProbe(commandId);
+      const nativeReceipt = matchingReceipt(prior);
+      if (operation && (recoveryOnly || nativeReceipt?.state === 'failed')) {
+        const failure = terminalBrushProbeFailure(operation, nativeReceipt);
+        if (failure) {
+          writeBrushProbeOperation(recordDirectory, { ...operation, state: 'completed', result: failure });
+          return failure;
+        }
+      }
+      let data: Record<string, unknown>;
+      let recovered = false;
+      if (operation && nativeReceipt?.state === 'completed' && nativeReceipt.terminal === true
+        && nativeReceipt.result?.protocol === 'photoshop.uxp.command_result.v1'
+        && nativeReceipt.result.id === commandId && nativeReceipt.result.ok === true
+        && brushProbeCompletionVerified(operation, nativeReceipt.result.data)) {
+        data = recordOrEmpty(nativeReceipt.result.data);
+        recovered = true;
+      } else {
+        if (recoveryOnly) throw new Error(`brush_probe_recovery_proof_missing:${commandId}: ${nativeReceipt?.state ?? prior.status}; original cleanup and restoration are not established; no mutation replay permitted`);
+        if (operation && !(nativeReceipt?.state === 'not-claimed' && nativeReceipt.terminal === true))
+          throw new Error(`brush_probe_execution_unresolved:${commandId}: ${nativeReceipt?.state ?? prior.status}; do not replay or increment probe_attempt`);
+        if (!operation && prior.status !== 'absent')
+          throw new Error(`brush_probe_unbound_native_receipt:${commandId}; reconcile before probing`);
+        if (operation) {
+          // Read-only recovery remains possible without an activation record,
+          // but an exact not-claimed receipt alone cannot authorize dispatch
+          // while the preceding command-ID scheme is still unreconciled.
+          assertBrushProbeMigrationReady(recordDirectory);
+          assertNoUnresolvedLegacyBrushProbes();
+          // A contradictory or incomplete not-claimed record is not a
+          // fresh dispatch authorization. Require the same native proof
+          // used by explicit reconciliation.
+          if (!terminalBrushProbeFailure(operation, nativeReceipt))
+            throw new Error(`brush_probe_execution_unresolved:${commandId}: invalid not-claimed receipt; do not replay`);
+        }
+        const inventory = await this.installedBrushInventory();
+        assertUniqueInstalledPreset(inventory, presetName, occurrenceIndex);
+        if (operation && (operation.inventory_id !== inventory.id
+          || operation.bridge_revision !== UXP_BRIDGE_REVISION || operation.runtime_revision !== RUNTIME_STATE_VERSION))
+          throw new Error(`brush_probe_admission_stale:${commandId}; do not replace the original operation binding`);
+        // Reject the common unavailable-baseline case before durable admission
+        // or dispatch. UXP repeats this check immediately before creating a sheet.
+        if (footprintOnly) {
+          if (!operation) {
+            const plan = planFootprints({ footprint_intent: footprintIntent, candidate_presets: [presetName] },
+              { recordDirectory, installedInventory: inventory });
+            if (!Array.isArray(plan.candidates) || !plan.candidates.includes(presetName))
+              throw new Error('brush_footprint_candidate_not_admissible: search budget exhausted, candidate already examined, or suitable profile exists');
+          }
+          const state = await invokeUxpGetState();
+          if (!state.ok || state.data?.hasDocument !== false)
+            throw new Error('brush_footprint_requires_empty_workspace');
+        } else {
+          const baseline = await invokeUxpGetBrushSettings();
+          const baselineIdentity = recordOrEmpty(baseline.data?.preset_identity);
+          const baselinePreset = baseline.data?.preset;
+          if (!baseline.ok || typeof baselinePreset !== 'string'
+            || baselineIdentity.status !== 'reported' || baselineIdentity.observed_preset !== baselinePreset)
+            throw new Error('brush_probe_baseline_unverified: cannot restore the current preset without native identity');
+          assertUniqueInstalledPreset(inventory, baselinePreset, 0);
+        }
+        if (!operation) {
+          operation = { protocol: 'photoshop.brush_probe.operation.v1', command_id: commandId,
+            brush_pack_id: brushPackId || null, preset_name: presetName, occurrence_index: occurrenceIndex,
+            probe_attempt: probeAttempt, inventory_id: inventory.id, runtime_revision: RUNTIME_STATE_VERSION,
+            bridge_revision: UXP_BRIDGE_REVISION, state: 'admitted', ...(footprintOnly ? { footprint_only: true, footprint_intent: footprintIntent } : {}) };
+        }
+        await this.assertHostMutationAllowed('photoshop_guard_brush_pack_profile');
+        // Persist before dispatch. A missing receipt after this boundary is
+        // uncertainty, not authorization for a second native command.
+        writeBrushProbeOperation(recordDirectory, operation);
+        const result = await invokeUxpProbeMediaBrush({ preset_name: presetName, occurrence_index: occurrenceIndex,
+          ...(footprintOnly ? { footprint_only: true } : {}) }, commandId);
+        if (!result.ok && result.command_id === commandId) {
+          const failure = terminalBrushProbeFailure(operation, result.receipt);
+          if (failure) {
+            writeBrushProbeOperation(recordDirectory, { ...operation, state: 'completed', result: failure });
+            return failure;
+          }
+        }
+        if (!result.ok || !result.data || result.command_id !== commandId
+          || result.receipt?.protocol !== 'photoshop.uxp.command_receipt.v1'
+          || result.receipt.command_id !== commandId || result.receipt.action !== 'probe_media_brush'
+          || result.receipt.state !== 'completed' || result.receipt.terminal !== true
+          || result.receipt.result?.protocol !== 'photoshop.uxp.command_result.v1'
+          || result.receipt.result.id !== commandId || result.receipt.result.ok !== true
+          || fingerprint(result.receipt.result.data) !== fingerprint(result.data))
+          throw new Error(`brush_probe_execution_unresolved:${commandId}: ${result.error ?? result.receipt?.state ?? 'missing completion receipt'}`);
+        data = result.data;
+      }
+      if (!brushProbeCompletionVerified(operation, data))
+        throw new Error('brush_probe_restoration_proof_missing:' + commandId);
+      const source = brushPackId ? { brush_pack_id: brushPackId } : { installed_inventory_id: operation.inventory_id };
+      const preview = recordOrEmpty(data.preview);
       const whole = recordOrEmpty(preview.whole);
       const base64 = typeof whole.base64 === 'string' ? whole.base64 : '';
       if (!base64) throw new Error(`brush_pack_probe_preview_missing:${commandId}`);
       const bytes = Buffer.from(base64, 'base64');
       const sha = createHash('sha256').update(bytes).digest('hex');
-      const evidenceDir = path.join(recordDirectory, 'probes', brushPackId.replace(/[^a-zA-Z0-9._-]+/g, '_'));
+      const evidenceDir = path.join(recordDirectory, 'probes', (brushPackId || operation.inventory_id).replace(/[^a-zA-Z0-9._-]+/g, '_'));
       fs.mkdirSync(evidenceDir, { recursive: true });
       const evidencePath = path.join(evidenceDir, `${sha}.jpg`);
       if (!fs.existsSync(evidencePath)) fs.writeFileSync(evidencePath, bytes);
@@ -1472,45 +1679,89 @@ export class EmbeddedGuardRuntime {
         preview_sha256: sha,
         operation_id: commandId,
       };
-      if (result.data.preset_identity_verified !== true) {
+      const afterInventory = await this.installedBrushInventory().catch(() => undefined);
+      const fresh = !recovered && afterInventory?.id === operation.inventory_id
+        && operation.bridge_revision === UXP_BRIDGE_REVISION && operation.runtime_revision === RUNTIME_STATE_VERSION;
+      const executionEvidence = {
+        identity_readback: recordOrEmpty(data.identity_readback),
+        restoration: recordOrEmpty(data.restoration),
+        pixel_evidence: recordOrEmpty(data.pixel_evidence),
+      };
+      if (footprintOnly) {
+        const configuration = recordOrEmpty(data.configuration_evidence);
+        const eligible = data.footprint_only === true && fresh
+          && verifiedBrushFootprintExecution({ ...executionEvidence, configuration_evidence: configuration }, presetName);
+        const observation = { ok: true, classification_status: eligible ? 'footprint-observed' : 'unverified',
+          ...source, requested_preset: presetName, observed_preset: data.observed_preset ?? null,
+          ...executionEvidence, configuration_evidence: configuration,
+          catalog_sha256: afterInventory ? brushFootprintCatalogSha(afterInventory) : null,
+          effective_settings: data.effective_settings ?? {}, layout: data.layout ?? {}, evidence,
+          stable_command_id: commandId, probe_attempt: probeAttempt, receipt_state: 'completed',
+          footprint_eligible: eligible, preflight_eligible: false, profile_current: false,
+          identity_claim: 'not-certified', next: 'Classify the actual delivered marks; never treat the requested name as verified identity.' };
+        writeBrushProbeOperation(recordDirectory, { ...operation, state: 'completed', result: observation });
+        return observation;
+      }
+      if (data.preset_identity_verified !== true || data.observed_preset !== presetName
+        || data.preset_occurrence_verified !== true || !fresh
+        || !verifiedBrushProbeExecution(executionEvidence, presetName)) {
         // Measured pixels are diagnostic only, never an attributed/approved
         // brush profile. In particular, do not create a trusted probe receipt.
-        return {
+        const diagnostic = {
           ok: true,
           classification_status: 'unverified',
-          brush_pack_id: brushPackId,
+          ...source,
           requested_preset: presetName,
-          observed_preset: result.data.observed_preset ?? null,
+          observed_preset: data.observed_preset ?? null,
+          ...executionEvidence,
           evidence,
           stable_command_id: commandId,
+          probe_attempt: probeAttempt,
           preflight_eligible: false,
+          profile_current: false,
+          receipt_state: 'completed',
         };
+        writeBrushProbeOperation(recordDirectory, { ...operation, state: 'completed', result: diagnostic });
+        return diagnostic;
       }
       writeBrushProbeReceipt({
         protocol: 'photoshop.brush_pack.probe_receipt.v1',
-        brush_pack_id: brushPackId,
+        ...source,
+        probe_inventory_id: operation.inventory_id,
+        receipt_state: 'completed',
         probe_operation_id: commandId,
         preset_name: presetName,
         occurrence_index: occurrenceIndex,
-        effective_settings: recordOrEmpty(result.data.effective_settings),
+        effective_settings: recordOrEmpty(data.effective_settings),
         backend: 'uxp',
         runtime_revision: RUNTIME_STATE_VERSION,
         bridge_revision: UXP_BRIDGE_REVISION,
         evidence,
-        layout: recordOrEmpty(result.data.layout),
+        ...executionEvidence,
+        layout: recordOrEmpty(data.layout),
         recorded_at: new Date().toISOString(),
       }, { recordDirectory });
-      return {
+      const completed = {
         ok: true,
-        brush_pack_id: brushPackId,
+        ...source,
+        probe_inventory_id: operation.inventory_id,
         preset_name: presetName,
         occurrence_index: occurrenceIndex,
-        effective_settings: result.data.effective_settings ?? {},
-        layout: result.data.layout ?? {},
+        effective_settings: data.effective_settings ?? {},
+        backend: 'uxp',
+        runtime_revision: RUNTIME_STATE_VERSION,
+        bridge_revision: UXP_BRIDGE_REVISION,
+        layout: data.layout ?? {},
         evidence,
+        ...executionEvidence,
         stable_command_id: commandId,
-        receipt_state: result.receipt?.state ?? null,
+        probe_attempt: probeAttempt,
+        receipt_state: 'completed',
+        profile_current: true,
+        preflight_eligible: true,
       };
+      writeBrushProbeOperation(recordDirectory, { ...operation, state: 'completed', result: completed });
+      return completed;
     } finally {
       releaseExecution?.();
     }
@@ -1585,19 +1836,67 @@ export class EmbeddedGuardRuntime {
     try {
       unlock = this.store.lock();
       if (this.store.activeJobs(undefined).length) throw new Error('Poll the active job before collecting recovery evidence');
+      this.store.assertRecoveryDocumentInstance(record);
+      // Inspect the exact native command identities before attempting visual
+      // classification. Chunk 0 is evidence about that chunk only, never
+      // evidence that the remaining chunks did or did not run.
+      const nativeReceipts: Record<string, unknown>[] = [];
+      const recordArgs = recordOrEmpty(record.args);
+      const steps: Record<string, unknown>[] = record.tool === 'photoshop_execute_visual_microplan' && Array.isArray(recordArgs.steps)
+        ? recordArgs.steps.map(recordOrEmpty) : [{ tool: record.tool, args: recordArgs }];
+      for (const step of steps.slice(0, 32)) {
+        const action = String(step.tool ?? '').replace(/^photoshop_/, '');
+        if (!['paint_regions', 'paint_strokes', 'paint_dabs'].includes(action)) continue;
+        if (record.tool === 'photoshop_execute_visual_microplan' && typeof step.id !== 'string') continue;
+        const base = record.tool === 'photoshop_execute_visual_microplan'
+          ? `${id}:step:${encodeURIComponent(String(step.id))}` : id;
+        const commandId = action === 'paint_regions' ? base : `${base}:batch:0`;
+        const probe = await this.uxpCommandReceiptProbe(commandId).catch(() => undefined);
+        const receipt = probe?.status === 'receipt' ? probe.receipt : undefined;
+        const data = recordOrEmpty(receipt?.result?.data);
+        const matching = receipt?.protocol === 'photoshop.uxp.command_receipt.v1'
+          && receipt.command_id === commandId && receipt.action === action;
+        nativeReceipts.push({ command_id: commandId,
+          status: matching ? receipt.state : 'unavailable',
+          terminal: matching && receipt.terminal === true,
+          document_id: matching && data.document_id === documentId ? documentId : null,
+          document_instance_witness: matching && data.document_id === documentId ? data.document_instance_witness ?? null : null,
+          successful_result: matching && receipt.terminal === true && receipt.state === 'completed'
+            && receipt.result?.protocol === 'photoshop.uxp.command_result.v1'
+            && receipt.result.id === commandId && receipt.result.ok === true && data.ok === true,
+          coverage: action === 'paint_regions' ? 'one-command' : 'first-chunk-only' });
+      }
       const collected: Array<{ record: { id: string; preview?: { sha256?: string; materialized_path?: string } }; result: ToolResult }> = [];
       for (const tool of ['photoshop_get_state', 'photoshop_get_preview']) {
         const evidenceId = `recovery-evidence-${randomUUID()}`;
         const args = this.materializeArguments(tool, { document_id: documentId, ...(tool === 'photoshop_get_preview' ? { max_dimension_px: 1400, quality: 8 } : {}) }, evidenceId);
         if (tool === 'photoshop_get_preview') args.include_image = true;
         const evidence = this.store.begin({ id: evidenceId, tool, args,
-          summary: 'Capture fresh same-document recovery evidence', purpose: `Read-only recovery for ${id}; never replay mutation` }).record;
+          summary: 'Capture fresh same-document recovery evidence', purpose: `Read-only recovery for ${id}; never replay mutation` },
+          { recoveryEvidenceFor: id }).record;
         this.store.markDispatched(evidence);
         let result: ToolResult;
         try { result = await this.invoke(tool, args, 10000); }
         catch (error) { result = { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, message: safeError(error) }) }] }; }
+        // Invalid preview provenance is a failed diagnostic, not an interrupted
+        // mutation. Reject it before complete() can leave a started record.
+        if (tool === 'photoshop_get_preview') {
+          try {
+            if (!result.isError && !parseTexts(result).some((body: Record<string, unknown>) => body.ok === false)) {
+              const preview = bindPreviewDocument(previewOf(result), documentId);
+              if (!preview || projectFileIdentity(preview.materialized_path).sha256 !== preview.sha256)
+                throw Error('recovery_preview_bytes_mismatch');
+            }
+          } catch (error) {
+            result = { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, message: safeError(error) }) }] };
+          }
+        }
+        result = this.recoveryReadResult(result);
         this.store.complete(evidence, result);
-        if (result.isError || this.store.read(evidence.id)?.failed) throw new Error(`Fresh ${tool} failed; original outcome remains uncertain`);
+        if (result.isError || this.store.read(evidence.id)?.failed) {
+          this.closeFailedRecoveryRead(evidence.id);
+          throw new Error(`Fresh ${tool} failed; original outcome remains uncertain`);
+        }
         const closure = await compileGuardCycle({ previous_operation_id: evidence.id }, this.store, this.registry);
         if (closure.violations.length) throw new Error(closure.violations.map(item => item.message).join('\n'));
         this.store.closePreviousCycle(closure.input);
@@ -1607,22 +1906,120 @@ export class EmbeddedGuardRuntime {
           if (Number(document?.id) !== documentId) throw new Error('Fresh state targets a different/no document; keep the original operation uncertain and select the pinned document before recovery');
           const observation = this.store.observeDocumentInstance(documentId, document.instanceWitness);
           if (observation.status !== 'match' && observation.status !== 'bound') throw new Error('Fresh document instance is unverified/replaced; use public identity recovery before reconciliation');
+          this.store.assertRecoveryDocumentInstance(record, [this.store.read(evidence.id)]);
         }
         collected.push({ record: this.store.read(evidence.id), result });
       }
       const preview = collected[1].record.preview;
+      this.store.assertRecoveryDocumentInstance(record, collected.map(item => item.record));
       const images = collected[1].result.content.filter(item => item.type === 'image');
       if (!preview?.sha256 || !images.length || images.some(item => item.type !== 'image' || createHash('sha256').update(Buffer.from(item.data, 'base64')).digest('hex') !== preview.sha256)) throw new Error('Fresh materialized inline preview required; original outcome remains uncertain');
+      // The ordinary preview response has a numeric document id, not a native
+      // incarnation. Bracket this recovery-only capture with a fresh host
+      // witness, as in the existing checkpoint observation protocol.
+      const after = await this.uxpStateProbe();
+      const afterDocument = after.data?.document as Record<string, unknown> | undefined;
+      if (after.ok !== true || Number(afterDocument?.id) !== documentId) {
+        throw new Error('stale_document_instance: recovery capture ended on a different or unavailable document');
+      }
+      this.store.bindRecoveryEvidence(record, collected[0].record, collected[1].record, afterDocument?.instanceWitness);
       return { body: { ok: true, operation_id: id, document_id: documentId,
         state_id: collected[0].record.id, preview_id: collected[1].record.id,
         sha256: preview.sha256, materialized_path: preview.materialized_path,
         state: collected[0].result.content.filter(item => item.type === 'text'),
         execution_classified: false, mutation_replayed: false,
-        next_required_action: 'Inspect fresh state and inline exact image, then call photoshop_guard_reconcile with id, state_id, preview_id, outcome=completed|partial and evidence-based reason. not-executed requires original durable proof. Capture alone does not clear the barrier or prove completion.' }, images };
-    } finally { unlock?.(); releaseExecution(); }
+        native_execution_evidence: nativeReceipts.map(receipt => ({
+          ...receipt,
+          document_binding_verified: receipt.document_id === documentId
+            && recordOrEmpty(receipt.document_instance_witness).protocol === 'photoshop.uxp.document_instance_witness.v1'
+            && recordOrEmpty(afterDocument?.instanceWitness).protocol === 'photoshop.uxp.document_instance_witness.v1'
+            && typeof recordOrEmpty(afterDocument?.instanceWitness).session_id === 'string'
+            && recordOrEmpty(receipt.document_instance_witness).session_id === recordOrEmpty(afterDocument?.instanceWitness).session_id
+            && typeof recordOrEmpty(afterDocument?.instanceWitness).token === 'string'
+            && recordOrEmpty(receipt.document_instance_witness).token === recordOrEmpty(afterDocument?.instanceWitness).token,
+        })),
+        next_required_action: 'Inspect native receipts and fresh same-document state/image. If they establish completed or partial execution, reconcile the original id with the bound evidence and honest reason. If execution remains unknown, STOP automatic repaint and report known and unknown facts; keep the obligation unresolved. Missing reply/receipt is not proof of no mutation, especially for translucent strokes. No automatic rollback or replay.' }, images };
+    } finally { try { unlock?.(); } finally { releaseExecution(); } }
+  }
+
+  /** A failed read may carry stale or foreign preview metadata. Preserve its
+   * diagnostic text, but never pass that metadata to evidence archival. */
+  private recoveryReadResult(result: ToolResult): ToolResult {
+    const bodies = parseTexts(result);
+    if (!result.isError && !bodies.some((body: Record<string, unknown>) => body.ok === false)) return result;
+    const failure = bodies.find((body: Record<string, unknown>) => body.ok === false);
+    return { isError: true, content: [{ type: 'text', text: JSON.stringify({
+      ok: false,
+      message: failure?.message ?? 'Internal recovery read failed',
+      native_diagnostic: result.content.filter(item => item.type === 'text'),
+    }) }] };
+  }
+
+  /** Close only a failed internal diagnostic, never the original mutation. */
+  private closeFailedRecoveryRead(id: string): void {
+    const row = this.store.read(id);
+    if (!row || row.phase !== 'completed' || !row.failed || row.visual
+      || !['photoshop_get_state', 'photoshop_get_preview', 'photoshop_list_documents'].includes(row.tool))
+      throw Error('recovery_read_closure_unverified');
+    if (!row.report) this.store.recordTechnicalReport(id, {
+      did: `Attempted read-only diagnostic ${row.tool}.`,
+      why: 'Collect fresh recovery evidence without replaying the interrupted operation.',
+      result: 'Diagnostic failed; no successful evidence was established. Retry the read after restoring connectivity.',
+    });
+    const current = this.store.read(id);
+    if (current.operation_receipt && !current.operation_ack)
+      this.store.ackOperation({ id, token: current.operation_receipt.token });
   }
 
   async reconcile(input: Record<string, unknown>): Promise<Record<string, unknown>> {
+    // Native brush-probe IDs intentionally contain a colon and exceed the
+    // ordinary operation filename limit. They use hashed journal filenames.
+    // Route them before any SessionStore lookup; do not broaden validId().
+    if (isBrushProbeCommandId(input.id)) {
+      const id = input.id;
+      const root = resolveBrushPackRecordDirectory();
+      const operation = readBrushProbeOperation(root, id);
+      if (!operation) throw new Error('brush_probe_recovery_admission_missing:' + id);
+      if (['state_id', 'preview_id', 'documents_id', 'document_closed_confirmed'].some(key => input[key] !== undefined))
+        throw new Error('brush_probe_recovery_requires_native_receipt: ordinary document evidence cannot establish brush restoration');
+      if (input.capture_evidence === true) {
+        if (input.outcome !== undefined) throw new Error('Capture and outcome classification require separate calls');
+        const release = this.executionLease.acquire('photoshop_guard_reconcile');
+        try {
+          const current = readBrushProbeOperation(root, id);
+          if (!current) throw new Error('brush_probe_recovery_admission_missing:' + id);
+          if (current.state === 'completed') return { ok: true, operation_id: id, operation_state: 'terminal',
+            result: current.result, mutation_replay_permitted: false };
+          const probe = await this.uxpCommandReceiptProbe(id);
+          const receipt = probe.status === 'receipt' && probe.receipt.command_id === id
+            && probe.receipt.action === 'probe_media_brush' ? probe.receipt : undefined;
+          const safeFailure = terminalBrushProbeFailure(current, receipt);
+          const completion = receipt?.protocol === 'photoshop.uxp.command_receipt.v1' && receipt.terminal === true
+            && receipt.state === 'completed' && receipt.result?.protocol === 'photoshop.uxp.command_result.v1'
+            && receipt.result.id === id && receipt.result.ok === true
+            && brushProbeCompletionVerified(current, receipt.result.data);
+          const preview = recordOrEmpty(recordOrEmpty(recordOrEmpty(receipt?.result?.data).preview).whole);
+          const previewAvailable = typeof preview.base64 === 'string' && preview.base64.length > 0;
+          return { ok: true, operation_id: id, operation_state: 'unresolved', receipt_state: receipt?.state ?? probe.status,
+            execution_classified: false, mutation_replay_permitted: false, cleanup_restoration_proof: !!safeFailure || completion,
+            ...(completion ? { profile_evidence_available: previewAvailable } : {}),
+            next_required_action: safeFailure || (completion && previewAvailable)
+              ? 'Call photoshop_guard_reconcile with the same id (omit outcome); Guard classifies from the original durable native receipt.'
+              : completion
+                ? 'Native restoration is verified, but the original preview is missing. Keep the admission unresolved; do not replay or increment probe_attempt.'
+                : 'Original terminal cleanup/restoration proof is unavailable. Keep the admission unresolved; do not replay or increment probe_attempt.' };
+        } finally { release(); }
+      }
+      // The outcome is derived by Guard, not declared by the model. A closed
+      // document alone cannot authorize abandoning global brush state.
+      if (input.outcome !== undefined) throw new Error('brush_probe_recovery_outcome_is_native_derived: omit outcome');
+      const result = await this.brushPackProbe({ preset_name: operation.preset_name,
+        occurrence_index: operation.occurrence_index, probe_attempt: operation.probe_attempt,
+        ...(operation.brush_pack_id ? { brush_pack_id: operation.brush_pack_id } : {}),
+        ...(operation.footprint_only ? { footprint_only: true, footprint_intent: operation.footprint_intent } : {}) }, true);
+      return { ok: true, operation_id: id, operation_state: 'terminal', result,
+        mutation_replay_permitted: false, mutation_replayed: false };
+    }
     const startedAt = Date.now();
     const id = typeof input.id === 'string' ? input.id : undefined;
     const finish = (result: Record<string, unknown>) => {
@@ -1674,14 +2071,19 @@ export class EmbeddedGuardRuntime {
           } catch (error) {
             documentsResult = { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, message: safeError(error) }) }] };
           }
+          documentsResult = this.recoveryReadResult(documentsResult);
           this.store.complete(evidence, documentsResult);
+          if (documentsResult.isError || this.store.read(evidence.id)?.failed) {
+            this.closeFailedRecoveryRead(evidence.id);
+            throw Error('Fresh photoshop_list_documents failed; original outcome remains uncertain');
+          }
           const closure = await compileGuardCycle({ previous_operation_id: evidence.id }, this.store, this.registry);
           if (closure.violations.length) throw new Error(closure.violations.map(item => item.message).join('\n'));
           this.store.closePreviousCycle(closure.input);
           const result = this.store.reconcile({ ...input, documents_id: evidence.id });
-          const documentRecovery = this.store.abandonClosedDocument(Number(record.args?.document_id), {
+          const documentRecovery = result.current_document_recovery_allowed === true ? this.store.abandonClosedDocument(Number(record.args?.document_id), {
             evidence_mode: 'fresh_documents_absence', source: 'guard_reconcile',
-          });
+          }) : { abandoned: false, reason: 'historical_or_newer_document_state_preserved' };
           return finish({
             ...result, recovery: 'abandoned', evidence_collected_internally: true,
             document_recovery: documentRecovery,
@@ -1916,7 +2318,7 @@ export class EmbeddedGuardRuntime {
     name: string,
     args: Record<string, unknown>,
     timeoutMs: number,
-    context: { guardOperationId?: string } = {}
+    context: { guardOperationId?: string; guardStopParentOperationId?: string } = {}
   ): Promise<ToolResult> {
     const executionPolicyError = guardExecutionPolicyError(name);
     if (executionPolicyError) {
@@ -1927,7 +2329,29 @@ export class EmbeddedGuardRuntime {
     if (name !== 'photoshop_get_state' && toolAcceptsDocumentId(this.registry, name) && !positiveDocumentId(args.document_id)) {
       throw new Error(`Pass a positive pinned document_id for ${name}; obtain it from photoshop_get_state/photoshop_list_documents first`);
     }
-    if (guardExecutionClass(name) !== 'read-only' && (this.requireHostStop || this.hostStopProbe)) {
+    const { guardStopParentOperationId: parentStopId, ...executionContext } = context;
+    const operationId = executionContext.guardOperationId;
+    const assertStopAllowed = () => {
+      if (parentStopId && parentStopId !== operationId) this.paintPilotStop.assertMutationAllowed(parentStopId);
+      if (operationId) this.paintPilotStop.assertMutationAllowed(operationId);
+    };
+    if (guardExecutionClass(name) !== 'read-only') {
+      await this.assertHostMutationAllowed(name);
+      // The filesystem marker survives MCP process exits and is checked again
+      // after any asynchronous host preflight, immediately before dispatch.
+      assertStopAllowed();
+    }
+    const deadlineAt = Date.now() + timeoutMs;
+    return withToolExecutionContext({
+      deadlineAt, ...executionContext,
+      ...(operationId || parentStopId ? {
+        assertGuardMutationAllowed: assertStopAllowed,
+      } : {}),
+    }, () => this.registry.execute(name, args));
+  }
+
+  private async assertHostMutationAllowed(name: string): Promise<void> {
+    if (this.requireHostStop || this.hostStopProbe) {
       let observation: HostStopObservation | undefined;
       try {
         observation = await this.hostStopProbe?.();
@@ -1939,13 +2363,6 @@ export class EmbeddedGuardRuntime {
         throw new Error(`${decision.reason}: host Stop must be authoritatively cleared before ${name}`);
       }
     }
-    if (guardExecutionClass(name) !== 'read-only' && context.guardOperationId) {
-      // The filesystem marker survives MCP process exits and is checked again
-      // after any asynchronous host preflight, immediately before dispatch.
-      this.paintPilotStop.assertMutationAllowed(context.guardOperationId);
-    }
-    const deadlineAt = Date.now() + timeoutMs;
-    return withToolExecutionContext({ deadlineAt, ...context }, () => this.registry.execute(name, args));
   }
 
   /** Called by PaintPilot's explicit user-facing Stop transport for an exact run. */
@@ -1980,6 +2397,61 @@ export class EmbeddedGuardRuntime {
     return readiness;
   }
 
+  private async assertCurrentOperationBrushProfiles(operation: Record<string, unknown>): Promise<void> {
+    const tool = String(operation.tool ?? '');
+    const args = recordOrEmpty(operation.args);
+    const steps = tool === 'photoshop_execute_visual_microplan' && Array.isArray(args.steps)
+      ? args.steps.map(recordOrEmpty) : [{ tool, args }];
+    const stamps = steps.filter(step => step.tool === 'photoshop_paint_stamp_instances');
+    const usesBrush = tool === 'photoshop_execute_visual_microplan'
+      ? visualMicroPlanRequiresBrushPreflight(args)
+      : tool === 'photoshop_paint_dabs' || (tool === 'photoshop_paint_strokes'
+        && visualMicroPlanMethodClassForStep({ tool, args }) === 'paint');
+    if (!usesBrush && !stamps.length) return;
+    const documentId = Number(args.document_id);
+    if (!positiveDocumentId(documentId)) return;
+    const artRun = this.store.artRunState(documentId, undefined);
+    const footprintSteps = steps.filter(step => recordOrEmpty(step.args).footprint_profile_id !== undefined);
+    if (footprintSteps.length) {
+      if (artRun?.brush_pack_policy?.mode === 'exclusive' || stamps.length
+        || recordOrEmpty(args.paint_strategy).preset_name || steps.some(step => step.tool === 'photoshop_select_brush_preset'))
+        throw new Error('brush_footprint_cannot_substitute_exact_preset_or_exclusive_pack');
+      if (footprintSteps.some(step => !['photoshop_paint_dabs', 'photoshop_paint_strokes'].includes(String(step.tool))))
+        throw new Error('brush_footprint_requires_raster_brush_mutation');
+      const bindings = new Set(footprintSteps.map(step => recordOrEmpty(step.args).footprint_profile_id));
+      if (bindings.size !== 1 || steps.some(step => ['photoshop_paint_strokes', 'photoshop_paint_dabs'].includes(String(step.tool))
+        && !recordOrEmpty(step.args).footprint_profile_id)) throw new Error('brush_footprint_requires_one_consistent_pass_binding');
+      const inventory = await this.installedBrushInventory();
+      for (const id of bindings) {
+        if (typeof id !== 'string') throw new Error('brush_footprint_profile_invalid');
+        resolveFootprintBinding(id, { installedInventory: inventory });
+      }
+    }
+    const preflight = artRun?.brush_preflight;
+    const profileBacked = usesBrush && hasProfileBackedPreflight(preflight);
+    if (usesBrush && artRun?.brush_pack_policy?.mode === 'exclusive' && !profileBacked)
+      throw new Error('exclusive_brush_pack_verified_profile_required');
+    if (profileBacked && !recordOrEmpty(preflight).probe_inventory_id)
+      throw new Error('brush_profile_preflight_inventory_stale_or_unverified');
+    if (!profileBacked && !stamps.length) return;
+    const inventory = await this.installedBrushInventory();
+    if (profileBacked) {
+      assertCurrentBrushPreflight(preflight, { installedInventory: inventory });
+      if (artRun?.brush_pack_policy?.mode === 'exclusive') {
+        const strategy = recordOrEmpty(args.paint_strategy);
+        const role = preflight.roles.find((row: any) => row.role_id === strategy.brush_role);
+        if (!role || ![role.preferred_preset, ...role.alternative_presets].includes(strategy.preset_name))
+          throw new Error('exclusive_brush_pack_profile_preset_mismatch');
+      }
+    }
+    for (const step of stamps) {
+      const stamp = recordOrEmpty(step.args);
+      const profile = listStampMotifProfiles(String(stamp.brush_pack_id ?? ''), { installedInventory: inventory })
+        .find(row => row.profile_id === stamp.stamp_profile_id && row.preset_name === stamp.preset_name);
+      if (!profile) throw new Error('brush_profile_stamp_stale_or_unverified');
+    }
+  }
+
   private async collectDynamicOperationViolations(
     operation: Record<string, unknown>,
     onDocumentBounds?: (bounds: { documentId: number; width: number; height: number }) => void,
@@ -2006,6 +2478,11 @@ export class EmbeddedGuardRuntime {
       : {};
     const documentId = Number(args.document_id);
     if (!positiveDocumentId(documentId)) return [];
+    try { await this.assertCurrentOperationBrushProfiles(operation); }
+    catch (error) {
+      return [{ scope: 'next_operation' as const, code: 'brush_profile_evidence_stale',
+        message: `${error instanceof Error ? error.message : String(error)}. Rebuild brush preflight from current verified probes; no painting command was dispatched.` }];
+    }
     const sceneGeometryModel = operation.scene_geometry_model
       && typeof operation.scene_geometry_model === 'object'
       && !Array.isArray(operation.scene_geometry_model)
@@ -2028,30 +2505,15 @@ export class EmbeddedGuardRuntime {
           ? recovery!.exhausted_method_classes.map(String)
           : [];
         const currentMethodClass = typeof args.method_class === 'string' ? args.method_class : undefined;
-        if (currentMethodClass && exhaustedMethodClasses.includes(currentMethodClass)) {
-          // A tool being registered is not sufficient to offer it as an
-          // executable recovery strategy. Camera/depth blur cannot pass the
-          // SessionStore gate without a durable camera model. A separate
-          // opt-in local illustrative glow contract is conditional on an
-          // existing transparent optical-effect owner, not generally ready.
-          const cameraReady = !!this.store.compactPassContext(documentId).scene_camera_imaging_model;
-          const requiresCamera = (tool?: string) => tool === 'photoshop_apply_gaussian_blur'
-            || tool === 'photoshop_apply_smart_blur' || tool === 'photoshop_apply_motion_blur';
-          const blockedAlternatives: Array<{method_id: string; method_class: string; primary_tool: string | null;
-            prerequisite: string}> = [];
+        const attemptedPaintTechniques = recovery?.exhausted_paint_techniques;
+        const candidatePaintTechniques = currentMethodClass === 'paint' ? paintTechniqueKeys(operation) : [];
+        const distinctPaintTechnique = Array.isArray(attemptedPaintTechniques)
+          && attemptedPaintTechniques.length > 0 && candidatePaintTechniques.length > 0
+          && candidatePaintTechniques.every(key => !attemptedPaintTechniques.includes(key));
+        if (currentMethodClass && exhaustedMethodClasses.includes(currentMethodClass) && !distinctPaintTechnique) {
           const alternatives = paintingMethodCapabilities(this.registry)
             .filter(capability => capability.availability !== 'unavailable')
             .filter(capability => !exhaustedMethodClasses.includes(capability.methodClass))
-            .filter(capability => {
-              if (cameraReady || !requiresCamera(capability.primaryTool)) return true;
-              blockedAlternatives.push({
-                method_id: capability.id,
-                method_class: capability.methodClass,
-                primary_tool: capability.primaryTool ?? null,
-                prerequisite: 'No durable Scene Camera & Imaging Model: optical/depth blur requires an accepted camera bound to the exact scene geometry revision. For a distinct local glow only, use next_pass.painterly_softening={purpose:"local-glow",owner_id:"<exact transparent optical-effect owner>",revalidate_edges:true} with one existing owner layer and Gaussian radius 0.1..24px. Otherwise use a non-camera mask gradient or smudge. No method is ready until its own preflight passes.',
-              });
-              return false;
-            })
             .map(capability => ({
               method_id: capability.id,
               method_class: capability.methodClass,
@@ -2059,6 +2521,9 @@ export class EmbeddedGuardRuntime {
               execution_tools: capability.executionTools ?? [],
               visual_intents: capability.visualIntents,
               impact_classes: capability.impactClasses,
+              ...(/^photoshop_apply_(?:gaussian|smart|motion)_blur$/.test(capability.primaryTool ?? '') ? {
+                prerequisite: 'Ordinary 2D blur requires a valid target and normal filter preflight. Camera-dependent effects and camera-bound owners require matching camera/imaging evidence.',
+              } : {}),
               ...(capability.methodClass === 'region' && typeof args.stage === 'string'
                 && !isRegionBlockInStage(args.stage) ? {
                 required_execution_contract: {
@@ -2079,7 +2544,7 @@ export class EmbeddedGuardRuntime {
                 problem_id: problemId,
                 exhausted_method_classes: exhaustedMethodClasses,
                 available_causal_alternatives: alternatives,
-                 ...(blockedAlternatives.length ? { blocked_camera_methods: blockedAlternatives } : {}),
+                ...(Array.isArray(attemptedPaintTechniques) ? { exhausted_paint_techniques: attemptedPaintTechniques } : {}),
                 dispatch_performed: false,
               },
             }];
@@ -2092,7 +2557,7 @@ export class EmbeddedGuardRuntime {
               problem_id: problemId,
               exhausted_method_classes: exhaustedMethodClasses,
               available_causal_alternatives: [],
-               ...(blockedAlternatives.length ? { blocked_camera_methods: blockedAlternatives } : {}),
+              ...(Array.isArray(attemptedPaintTechniques) ? { exhausted_paint_techniques: attemptedPaintTechniques } : {}),
               next_owner: 'art-director-or-human',
               dispatch_performed: false,
             },
@@ -2206,6 +2671,43 @@ export class EmbeddedGuardRuntime {
           'Bind a new art run/current evidence for this document instance before continuing.',
       }];
     }
+    // Only an explicitly pinned, non-active paint target needs a separate
+    // inventory read. A missing or incomplete inventory never proves absence.
+    const explicitPaintTargets = new Set<number>();
+    const paintSteps = tool === 'photoshop_execute_visual_microplan' && Array.isArray(args.steps)
+      ? args.steps.map(recordOrEmpty) : [{ tool, args }];
+    for (const step of paintSteps) {
+      if (!['photoshop_paint_regions', 'photoshop_paint_strokes', 'photoshop_paint_dabs'].includes(String(step.tool))) continue;
+      const stepArgs = recordOrEmpty(step.args);
+      for (const target of [stepArgs.layer_id, ...(Array.isArray(stepArgs.regions)
+        ? stepArgs.regions.map(region => recordOrEmpty(region).layer_id) : [])]) {
+        if (typeof target === 'number' && positiveDocumentId(target)) explicitPaintTargets.add(target);
+      }
+    }
+    const inactiveTargets = [...explicitPaintTargets].filter(id => id !== recordOrEmpty(activeLayer).id);
+    if (inactiveTargets.length && stateProbe.data?.verified_layer_inventory_supported === true) {
+      const inventory = await this.uxpLayerInventoryProbe().catch(() => undefined);
+      const inventoryDocument = recordOrEmpty(recordOrEmpty(inventory?.data?.context).document);
+      const witness = recordOrEmpty(document?.instanceWitness);
+      const inventoryWitness = recordOrEmpty(inventoryDocument.instanceWitness);
+      if (inventory?.ok && inventory.data?.inventory_complete === true && inventoryDocument.id === documentId
+          && witness.protocol === 'photoshop.uxp.document_instance_witness.v1' && inventoryWitness.protocol === witness.protocol
+          && typeof witness.session_id === 'string' && inventoryWitness.session_id === witness.session_id
+          && typeof witness.token === 'string' && inventoryWitness.token === witness.token
+          && Array.isArray(inventory.data.layers)) {
+        const ids = inventory.data.layers.map(layer => recordOrEmpty(layer).id);
+        const activeId = recordOrEmpty(activeLayer).id;
+        const complete = ids.every(positiveDocumentId) && new Set(ids).size === ids.length
+          && positiveDocumentId(activeId) && ids.includes(activeId);
+        const missing = complete ? inactiveTargets.filter(id => !ids.includes(id)) : [];
+        if (missing.length) return [{
+          scope: 'next_operation' as const,
+          code: 'target_layer_missing',
+          message: `Explicit target layer(s) ${missing.join(', ')} no longer exist in verified document ${documentId}. No mutation was dispatched. Ask which new target the artist authorizes; never substitute the active layer.`,
+          details: { path: 'next_pass.actions', target_layer_id: missing[0], target_layer_ids: missing, target_present: false },
+        }];
+      }
+    }
     if (sceneGeometryModel) {
       const sourceFrame = sceneGeometryModel.source_frame
         && typeof sceneGeometryModel.source_frame === 'object'
@@ -2283,6 +2785,11 @@ export class EmbeddedGuardRuntime {
     if (!positiveDocumentId(documentId)) return null;
     const checkpoint = this.store.checkpointState(documentId, projectionContext?.records, projectionContext);
     if (!checkpoint.due) return null;
+    // A generated save has its own durable operation/command identity, but it
+    // belongs to this visual pass for Stop. Do not start a new checkpoint for
+    // an already-stopped pass, including a reserved asynchronous execution.
+    const parentStopId = typeof operation.id === 'string' ? operation.id : undefined;
+    if (parentStopId) this.paintPilotStop.assertMutationAllowed(parentStopId);
     const checkpointStartedAt = Date.now();
     const projectDirectory = this.store.projectDirectory(documentId);
     if (!projectDirectory) {
@@ -2306,7 +2813,10 @@ export class EmbeddedGuardRuntime {
         summary: 'Persist the due layered PSD checkpoint internally before the next visual pass',
         purpose: 'Satisfy Guard checkpoint debt without consuming a model-facing protocol turn',
       },
-      invoke: (name, invokeArgs, timeout) => this.invoke(name, invokeArgs, timeout, { guardOperationId: checkpointId }),
+      invoke: (name, invokeArgs, timeout) => this.invoke(name, invokeArgs, timeout, {
+        guardOperationId: checkpointId,
+        guardStopParentOperationId: parentStopId,
+      }),
       materializeArguments: (tool, invokeArgs, id) => this.materializeArguments(tool, invokeArgs, id),
     });
     const saved = run.record?.id ? this.store.read(run.record.id) : run.record;
@@ -2321,12 +2831,15 @@ export class EmbeddedGuardRuntime {
         `automatic_checkpoint_failed: layered PSD was not durably verified at ${checkpointPath}; operation ${checkpointId} remains authoritative and must be reconciled before visual work`
       );
     }
-    if (!saved.report) {
+    const persisted = await this.finalizeProjectPersistence(saved);
+    if (!persisted.report) {
       this.store.report({
         id: checkpointId,
         did: 'Saved the due layered PSD checkpoint internally.',
         why: 'Checkpoint debt reached its mutation-risk limit before the next visual pass.',
-        result: `Verified a non-empty PSD at ${checkpointPath}.`,
+        result: `Verified a non-empty PSD at ${checkpointPath}. ${persisted.project_checkpoint
+          ? 'Project recovery manifest verified.'
+          : 'Guard project recovery is not verified: ' + (persisted.project_checkpoint_error ?? 'manifest unavailable')}`,
       });
     }
     const acknowledged = this.store.read(checkpointId);
@@ -2348,6 +2861,9 @@ export class EmbeddedGuardRuntime {
       debt_points: checkpoint.debt_points,
       debt_limit: checkpoint.debt_limit,
       verified: true,
+      project_recovery_ready: !!persisted.project_checkpoint && !persisted.project_checkpoint_error,
+      ...(persisted.project_checkpoint ? { project_checkpoint: persisted.project_checkpoint } : {}),
+      ...(persisted.project_checkpoint_error ? { project_checkpoint_error: persisted.project_checkpoint_error } : {}),
     };
   }
   async cycle(
@@ -2471,7 +2987,7 @@ export class EmbeddedGuardRuntime {
             try { rejectedCycleClosedPrevious = this.store.closePreviousCycle(cycleInput); }
             catch { this.store.restoreClosureState(snapshot); }
           }
-          if (rejectedPreviousOperationId) {
+          if (rejectedPreviousOperationId && !compiledCycle.violations.some(item => item.scope !== 'next_operation')) {
             if (rejectedPreviousRecord && !rejectedDeliveryDebt) {
               const rejectedClosureSnapshot = this.store.snapshotClosureState(rejectedPreviousOperationId);
               try {
@@ -2505,8 +3021,12 @@ export class EmbeddedGuardRuntime {
                 required_user_report: null,
                 required_operation_ack: null,
                 next_state: 'terminal_not_executed',
-                next_required_action: 'Correct all listed deterministic cycle errors together and retry the same semantic Guard cycle.',
+                next_required_action: 'Inspect the rejection and follow its exact next_required_action. Do not repeat an unchanged rejected request.',
               };
+          // Preserve the compiler's stop/ask decision even when compilation
+          // failed before it produced an executable operation.
+          if (typeof (envelope.preflight_rejection as Record<string, unknown> | undefined)?.next_required_action === 'string')
+            envelope.next_required_action = (envelope.preflight_rejection as Record<string, unknown>).next_required_action;
           if (compiledCycle.violations.some((item) => item.scope === 'finalization')) {
             envelope.finalization_rejection = envelope.preflight_rejection;
           }
@@ -2819,6 +3339,18 @@ export class EmbeddedGuardRuntime {
         throw new Error('Guard compiler invariant violated: executable cycle has no next operation');
       }
 
+      // Recheck under the same execution lease as imports/probes, including
+      // asynchronous job handoff, before any checkpoint or visual mutation.
+      releaseExecution = this.executionLease.acquire('photoshop_guard_cycle_auto');
+      try { await this.assertCurrentOperationBrushProfiles(nextOperation); }
+      catch (error) {
+        const message = safeError(error);
+        return { mode: 'photoshop-mcp-cycle', closed_previous: compactClosedPrevious(closedPrevious),
+          execution: { operation_id: nextOperation.id, phase: 'completed', failed: true, execution: 'not-executed' },
+          preflight_rejection: { errors: [message], violations: [{ scope: 'next_operation', code: 'brush_profile_evidence_stale', message }] },
+          preview: null, guard_transport: 'embedded_mcp',
+          next_state: 'terminal_not_executed', next_required_action: 'Rebuild brush preflight from current verified probes.' };
+      }
       guardAcceptedAt = new Date().toISOString();
       const newAutomaticCheckpoint = await this.ensureAutomaticCheckpointBeforeVisualMutation(nextOperation, cycleProjection);
       const automaticCheckpoint = newAutomaticCheckpoint ?? options.prepared?.automaticCheckpoint;
@@ -2848,10 +3380,10 @@ export class EmbeddedGuardRuntime {
           ...(compilerRepairAudit ? { compilerRepairAudit } : {}),
           ...(compilerDeferredFromOperationId ? { compilerDeferredFromOperationId } : {}),
           ...(authoredFingerprint ? { authoredRequestFingerprint: authoredFingerprint } : {}),
-        }, this.store.presentationContext(Number((nextOperation.args as Record<string, unknown> | undefined)?.document_id), cycleProjection.paintingState));
+        }, this.store.presentationContext(Number((nextOperation.args as Record<string, unknown> | undefined)?.document_id), cycleProjection.paintingState),
+        authoredMode === 'painting_intent' || authoredMode === 'next_pass' ? authoredRequest : undefined);
       }
 
-      releaseExecution = this.executionLease.acquire('photoshop_guard_cycle_auto');
       const executionOperation = nextOperation;
       const dispatchStartedAt = new Date().toISOString();
       const traceDocumentId = Number((executionOperation?.args as Record<string, unknown> | undefined)?.document_id);
@@ -3047,9 +3579,20 @@ export class EmbeddedGuardRuntime {
         guard_transport: 'embedded_mcp',
       };
     } finally {
-      releaseExecution?.();
-      releaseController();
+      try { releaseExecution?.(); } finally { releaseController(); }
     }
+  }
+
+  private terminalNativeRetryWitness(documentId: number, semanticInput: Record<string, unknown>, record: ReturnType<SessionStore['read']>) {
+    if (record?.execution !== 'not-executed' || !record.failed) return undefined;
+    const body = parseTexts(record.result).find((row: Record<string, unknown>) => row?.execution === 'not-executed');
+    if (!body) return undefined;
+    const child = recordOrEmpty(recordOrEmpty(body.mutation_results)[String(body.failed_mutation_step)]);
+    const reason = recordOrEmpty(child.execution_proof ?? body.execution_proof).reason
+      ?? recordOrEmpty(recordOrEmpty(body.preparation_execution).failed_step_execution_proof).reason
+      ?? body.failure_category ?? body.code ?? 'confirmed_not_executed';
+    return nativeRetryWitness(semanticInput, typeof reason === 'string' && /^[a-z0-9_-]{1,100}$/.test(reason)
+      ? reason : 'confirmed_not_executed', this.store.compactPassContext(documentId));
   }
 
   async cycleAuto(input: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -3202,6 +3745,10 @@ export class EmbeddedGuardRuntime {
             repair_recipe: rejection?.compact_correction_recipe,
             compiler_repair_audit: result.compiler_repair_audit,
             contract_error_provenance: rejection?.contract_error_provenance,
+            semantic_retry: rejection?.semantic_retry ?? (() => {
+              if (!rejected) return semanticRetryWitness(semanticInput, [], this.store.compactPassContext(documentId));
+              return this.terminalNativeRetryWitness(documentId, semanticInput, record);
+            })(),
           });
         } catch {
           telemetryFailures.push('compiler_attempt_audit_write_failed');
@@ -3229,7 +3776,8 @@ export class EmbeddedGuardRuntime {
       authoredRequestFingerprint?: string;
       automaticCheckpoint?: Record<string, unknown>;
     },
-    presentationContext?: Record<string, unknown>
+    presentationContext?: Record<string, unknown>,
+    semanticRetryInput?: Record<string, unknown>
   ): Record<string, unknown> {
     const narrative = operationNarrative(operation, 'starting', presentationContext
       ?? this.store.presentationContext(Number((operation.args as Record<string, unknown> | undefined)?.document_id)));
@@ -3263,6 +3811,22 @@ export class EmbeddedGuardRuntime {
         heartbeatTimer.unref?.();
         try {
           const result = await this.cycle(input, created.jobId, prepared ? { dispatchMode: 'sync', prepared } : {});
+          // The reservation is not a terminal result. Retain exact confirmed
+          // non-execution before exposing completion to a polling caller.
+          const execution = recordOrEmpty(result.execution);
+          if (semanticRetryInput && execution.execution === 'not-executed' && execution.operation_id === operation.id) {
+            try {
+              const documentId = Number(semanticRetryInput.document_id);
+              const witness = positiveDocumentId(documentId) && typeof operation.id === 'string'
+                ? this.terminalNativeRetryWitness(documentId, semanticRetryInput, this.store.read(operation.id)) : undefined;
+              if (witness) this.store.recordCompilerAttemptAudit(documentId, { outcome: 'rejected',
+                operation_id: operation.id, request_key: semanticRetryInput.request_key,
+                problem_id: semanticRetryInput.problem_id, semantic_retry: witness });
+            } catch {
+              // An audit failure must not misreport the real execution outcome.
+              result.throughput_accounting_integrity = { status: 'unverified', reasons: ['compiler_attempt_audit_write_failed'] };
+            }
+          }
           writeJobResult(created.dir, result);
           writeJobCompleted(created.dir, 0, { embedded_guard: true, has_result: true });
         } catch (error) {
@@ -3344,9 +3908,11 @@ export class EmbeddedGuardRuntime {
 
   pollJob(jobId: string): Record<string, unknown> {
     const job = readJob(this.runtimeDirectory, jobId);
-    const result = job.result as Record<string, unknown> | undefined;
+    let result = job.result as Record<string, unknown> | undefined;
+    let jobInput: Record<string, unknown> | undefined;
     try {
       const input = JSON.parse(fs.readFileSync(job.files.input, 'utf8')) as Record<string, unknown>;
+      jobInput = input;
       const documentId = cycleInputDocumentId(this.store, input);
       if (documentId) {
         // A poll is its own model-visible round trip, but belongs to the
@@ -3369,31 +3935,90 @@ export class EmbeddedGuardRuntime {
     } catch {
       // Telemetry must never make a valid durable job unreadable.
     }
-    const execution = result?.execution && typeof result.execution === 'object' ? result.execution as Record<string, unknown> : undefined;
-    const uncertainResult = execution?.execution === 'uncertain' || execution?.execution === 'partial'
-      || result?.next_state === 'blocked_recovery' || result?.next_state === 'awaiting_reconcile' || result?.next_state === 'awaiting_preview_recovery';
+    const workerExecution = recordOrEmpty(result?.execution);
+    const workerOutcome = result ? { execution: result.execution ?? null, next_state: result.next_state ?? null,
+      ...(result.code ? { code: result.code } : {}), ...(result.message ? { message: result.message } : {}),
+      ...(result.execution_failure ? { execution_failure: result.execution_failure } : {}) } : undefined;
+    const requested = recordOrEmpty(jobInput?.next_operation);
+    const identities = [job.meta?.operation_id, job.started?.operation_id, requested.id, workerExecution.operation_id]
+      .filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+    const identityMismatch = new Set(identities).size > 1;
+    // Never adopt a foreign result as this job's current operation. Legacy jobs
+    // can use the persisted input id, but the result alone is not ownership.
+    const pinnedId = !identityMismatch && identities.length
+      && (job.meta?.operation_id || job.started?.operation_id || requested.id) ? identities[0] : undefined;
+    const terminalProcess = job.state === 'completed' || job.state === 'failed' || job.state === 'uncertain';
+    const durable = terminalProcess && pinnedId ? this.store.read(pinnedId) : undefined;
+    const reconciled = durable?.resolved?.outcome;
+    if (durable && (['completed', 'partial', 'abandoned', 'not-executed'].includes(reconciled)
+      || durable.phase !== 'completed' || durable.execution === 'uncertain'
+      || durable.execution === 'partial' || durable.execution === 'not-executed')) {
+      result = buildCycleEnvelope(this.store, durable);
+    }
+    // Both ordinary and reconciled completion may have been closed since the
+    // worker ended. Do not resurrect its old report/receipt/verdict requirement.
+    if (result && durable?.phase === 'completed' && !durable.failed
+      && reconciled !== 'abandoned' && reconciled !== 'not-executed') {
+      result = { ...result,
+        ...(durable.report ? { required_user_report: null } : {}),
+        ...(durable.operation_ack ? { required_operation_ack: null } : {}),
+      };
+      if (durable.report && (!durable.operation_receipt || durable.operation_ack)
+        && (!durable.visual || durable.verdict)) {
+        result = { ...result, next_state: 'ready', required_user_report: null,
+          required_operation_ack: null, next_required_action: 'Operation closure is already recorded. Inspect current Guard status before new work.' };
+      }
+    }
+    const execution = recordOrEmpty(result?.execution);
+    const abandonedResult = reconciled === 'abandoned' || result?.next_state === 'terminal_abandoned';
+    const notExecuted = execution.execution === 'not-executed' || result?.next_state === 'terminal_not_executed'
+      || (!!result?.preflight_rejection && execution.failed === true && execution.phase === 'completed');
+    const partialResolved = reconciled === 'partial' && durable?.phase === 'completed';
+    const uncertainResult = !abandonedResult && !notExecuted && (identityMismatch
+      || execution.execution === 'uncertain' || (!partialResolved && execution.execution === 'partial')
+      || result?.next_state === 'blocked_recovery' || result?.next_state === 'awaiting_reconcile' || result?.next_state === 'awaiting_preview_recovery'
+      || (job.state === 'uncertain' && !reconciled));
+    const terminalFailure = !notExecuted && !abandonedResult && !uncertainResult
+      && !partialResolved && (result?.ok === false || execution.failed === true || result?.next_state === 'terminal_bootstrap_failed');
+    const processRunning = job.state === 'running' || job.state === 'starting';
+    // Keep the public polling state vocabulary compatible with existing clients.
+    // Exact operation classifications are separate from process termination.
+    const state = identityMismatch ? 'uncertain' : processRunning ? job.state : abandonedResult ? 'completed'
+      : notExecuted ? 'failed' : uncertainResult ? 'uncertain' : partialResolved ? 'completed'
+      : terminalFailure ? 'failed' : reconciled === 'completed' ? 'completed' : job.state;
+    const resultNext = typeof result?.next_required_action === 'string' ? result.next_required_action : undefined;
     return {
-      ok: !uncertainResult && job.state !== 'failed' && job.state !== 'stalled',
+      ok: !identityMismatch && (processRunning || (!abandonedResult && !notExecuted && !uncertainResult
+        && !partialResolved && !terminalFailure && (state === 'completed' && !!result))),
       process_state: job.state,
       mode: 'photoshop-guard-async',
       job_id: job.meta?.job_id ?? jobId,
-      state: job.state === 'completed' && uncertainResult ? 'uncertain' : job.state,
+      state,
+      operation_state: identityMismatch ? 'unverified' : processRunning ? 'pending'
+        : abandonedResult ? 'abandoned' : notExecuted ? 'not-executed' : uncertainResult ? 'uncertain'
+          : partialResolved ? 'partial' : terminalFailure ? 'failed' : state,
       pid: job.pid ?? null,
       started_at: job.started?.at ?? job.meta?.started_at ?? null,
       completed_at: job.completed?.at ?? null,
       heartbeat_age_ms: job.heartbeat_age_ms ?? null,
       deadline_at: job.deadline_at ?? null,
       stall_reason: job.stall_reason ?? null,
-      ...(result ? { result } : {}),
-      next: uncertainResult ? 'The process finished but the operation is partial/uncertain. Use public resume projection=recovery and reconcile capture_evidence=true; inspect fresh pixels, never replay.'
-        : job.state === 'running' || job.state === 'starting'
-        ? 'Poll this job again; do not launch replacement mutation work.'
+      ...(identityMismatch ? { operation_identity_error: 'job_operation_id_mismatch', observed_operation_ids: identities }
+        : { ...(result ? { result } : {}), ...(Object.keys(execution).length ? { execution } : {}) }),
+      ...(workerOutcome ? { worker_outcome: workerOutcome } : {}),
+      next: identityMismatch ? 'Job operation identities disagree. Inspect public Guard status/resume; do not adopt, reconcile or replay a foreign operation.'
+        : processRunning ? 'Poll this job again; do not launch replacement mutation work.'
+        : abandonedResult ? 'The original document was closed. The operation is terminally abandoned; no reconciliation or replay is required.'
+        : notExecuted ? resultNext ?? 'Operation was rejected before dispatch; correct the reported failure. No visual observation or replay is required.'
+        : uncertainResult ? 'The process finished but the operation is partial/uncertain. Use public resume projection=recovery and reconcile capture_evidence=true; inspect fresh pixels, never replay.'
         : job.state === 'stalled'
           ? 'The job lease is stalled. Do not clear live locks or replay. Restart only the Photoshop MCP child process, then recover locks and reconcile from fresh evidence.'
-          : job.state === 'failed' && !job.started
+          : job.state === 'failed' && !job.started && !durable
             ? 'This job never entered execution and no longer holds the async-job slot. Start replacement guarded work normally.'
-        : job.state === 'completed'
-          ? 'Inspect the completed result, then continue through photoshop_guard_cycle_auto with previous_operation_id + previous_observation and optional next_pass.'
+        : partialResolved ? resultNext ?? 'Inspect and classify the recovered partial operation; do not replay it.'
+        : terminalFailure ? resultNext ?? 'Inspect the concrete operation failure and public Guard status; do not invent visual evidence.'
+        : state === 'completed'
+          ? resultNext ?? 'Inspect the completed result and follow its current Guard closure obligations.'
           : 'Inspect photoshop_guard_status/resume and reconcile uncertain execution before any retry.',
     };
   }

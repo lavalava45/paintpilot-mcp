@@ -707,6 +707,23 @@ describe('Saved user-config projection contract', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it('projects the confirmed active-run witness and does not advertise a corrupt lock or pending identity', () => {
+    const s = store();
+    const state = s.paintingState();
+    state.documents['42'] = { document_id: 42, process_dir: 'processes/projection/run',
+      painting_profile: 'nontrivial_painting', painting_profile_selection: 'nontrivial_painting',
+      document_instance: { host_witness: { token: 'old' }, confirmed_host_witness: { token: 'current' } } };
+    expect(s.userConfig(42, state)).toMatchObject({
+      active_run_profile_status: 'bound', active_run_profile_locked: true,
+      active_run_document_witness: 'current',
+    });
+    state.documents['42'].document_instance.identity_pending = { witness: { token: 'unconfirmed' } };
+    state.documents['42'].painting_profile_selection = 'invalid';
+    expect(s.userConfig(42, state)).toMatchObject({
+      active_run_document_witness: null, active_run_profile_locked: null,
+    });
+  });
+
   it('ignores invalid sticky run settings without persisting changes or accepting an invalid active profile', () => {
     const s = store();
     s.setUserConfig({ language: 'ru', commentary_mode: 'technical',
@@ -3932,7 +3949,7 @@ describe('Guard session-store regressions', () => {
     expect(mutationErrors.some(error => error.includes('Uncertain operation uncertain-selection'))).toBe(true);
   });
 
-  it('reclassifies a reconciled selection as completed non-visual configuration state', () => {
+  it('reclassifies a reconciled selection as completed non-visual configuration state', async () => {
     const s = store();
     const uncertain = s.begin({
       ...request('selection-reconcile-completed', 'photoshop_select_rectangle', {
@@ -3976,6 +3993,41 @@ describe('Guard session-store regressions', () => {
       resolved: { outcome: 'completed' },
     });
     expect(s.statusCompact().pending_visual_verdicts).not.toContain('selection-reconcile-completed');
+    expect(record.error).toBeUndefined();
+    expect(record.recovery_original_error).toContain('simulated transport');
+    expect(record.operation_receipt.phase).toBe('uncertain');
+    expect(s.compactPendingNonvisualClosureId()).toBe(record.id);
+    expect(s.documentNextRequiredAction(42)).not.toContain('previous_observation');
+    s.write({ ...record, resolved: { ...record.resolved, receipt_token: 'wrong-token' } });
+    expect(s.compactPendingNonvisualClosureId()).toBeUndefined();
+    s.write(record);
+    const registry = new ToolRegistry();
+    registry.register('photoshop_get_state', {
+      tool: { name: 'photoshop_get_state', description: 'Read state', inputSchema: { type: 'object' } },
+      handler: async () => ({ content: [] }),
+    });
+    const compiled = await compileGuardCycle({ next_pass: { request_key: 'read-after-reconcile',
+      document_id: 42, goal: 'Inspect the selection before continuing.', actions: [{ tool: 'photoshop_get_state', args: {} }] } },
+    s, registry);
+    expect(compiled.violations).toEqual([]);
+    expect(compiled.input.previous_operation_id).toBe(record.id);
+    s.closePreviousCycle(compiled.input);
+    expect(s.read(record.id).operation_ack?.receipt_token).toBe(record.operation_receipt.token);
+    expect(s.read(record.id).verdict).toBeUndefined();
+  });
+
+  it('treats a persisted visual preview without a delivery receipt as undelivered', () => {
+    const s = store();
+    const record = { id: 'lost-delivery', visual: true, preview: { sha256: 'a'.repeat(64),
+      focus: { sha256: 'b'.repeat(64) } } };
+    s.write(record);
+    expect(s.visualDeliveryDebt(record)).toMatchObject({ undelivered_roles: ['after', 'after_crop'],
+      mutation_replay_allowed: false });
+    s.recordVisualDeliveryReceipt(record.id, { expected_roles: ['after', 'after_crop'], delivered: [
+      { role: 'after', sha256: record.preview.sha256, image_delivered_for_review: true },
+      { role: 'after_crop', sha256: record.preview.focus.sha256, image_delivered_for_review: true },
+    ] });
+    expect(s.visualDeliveryDebt(s.read(record.id))).toBeNull();
   });
 
   it('treats closed-document abandonment as terminal for report, ack, verdict, resume, and preflight debt', () => {

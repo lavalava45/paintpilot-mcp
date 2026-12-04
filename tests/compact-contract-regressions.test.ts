@@ -18,7 +18,11 @@ import { createVisualMicroPlanTools } from '../src/tools/visual-microplan-tools.
 import { createValueCheckTools } from '../src/tools/value-check-tools.js';
 import { createGuardTools } from '../src/tools/guard-tools.js';
 import { EmbeddedGuardRuntime } from '../src/core/guard/runtime.js';
-import { UXP_BRIDGE_REVISION } from '../src/core/guard/protocol-version.js';
+import { RUNTIME_STATE_VERSION, UXP_BRIDGE_REVISION } from '../src/core/guard/protocol-version.js';
+import { writeBrushPackRecord } from '../src/core/brush-pack.js';
+import { recordMediaBrushProfile, buildBrushPreflightFromProfiles } from '../src/core/brush-pack-profile.js';
+import { fixtureInventory, seedVerifiedBrushProbe } from './fixtures/verified-brush-probe.js';
+import * as uxpClient from '../src/platform/uxp-bridge-client.js';
 import { normalizeGeometryBinding } from '../src/core/geometry-binding.js';
 import { CHAT_CRITIC_CRITERIA } from '../src/core/guard/chat-critic.js';
 import { sceneFoundationRequest } from '../src/core/guard/scene-foundation.js';
@@ -27,6 +31,7 @@ const dirs: string[] = [];
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
@@ -197,6 +202,7 @@ function fixture(options: {
     bridge_revision: UXP_BRIDGE_REVISION,
     expected_bridge_revision: UXP_BRIDGE_REVISION,
     revision_match: true,
+    runtime_instance_witness: 'compact-contract-fixture',
     photoshop_version: '27.8',
     document_count: 1,
     active_document: { id: 42, name: 'Test.psd' },
@@ -1637,6 +1643,11 @@ describe('public compact Guard contract regressions', () => {
       const rejected = await rejectedOwnerPass(tag, { binding });
       expect(rejected.result.preflight_rejection?.error_codes).toContain('geometry_dependency_missing');
       expect(rejected.result.preflight_rejection?.next_operation_dispatched).toBe(false);
+      expect(rejected.result.preflight_rejection?.canonical_next_operation.action).toBe('correct-and-resubmit-cycle');
+      expect(rejected.result.preflight_rejection?.compact_correction_recipe).toMatchObject({
+        systemic_failure: false,
+        field_correction_packet: { unaddressable_count: 0 },
+      });
     }
 
     const f = fixture({ sceneGeometry: false });
@@ -2348,14 +2359,10 @@ describe('public compact Guard contract regressions', () => {
       expect.objectContaining({ method_class: 'region', primary_tool: 'photoshop_paint_regions' }),
       expect.objectContaining({ method_class: 'mask-gradient', primary_tool: 'photoshop_apply_gradient_mask' }),
     ]));
-    // Registered Gaussian/Smart Blur tools cannot pass native admission when
-    // this document has no durable camera. Do not offer them as ready methods.
-    expect(alternativeViolation.details.available_causal_alternatives).not.toEqual(expect.arrayContaining([
-      expect.objectContaining({ primary_tool: 'photoshop_apply_gaussian_blur' }),
-    ]));
-    expect(alternativeViolation.details.blocked_camera_methods).toEqual(expect.arrayContaining([
-      expect.objectContaining({ method_class: 'filter', primary_tool: 'photoshop_apply_gaussian_blur',
-        prerequisite: expect.stringContaining('durable Scene Camera') }),
+    // Ordinary blur is a camera-free candidate; actual target admission still applies.
+    expect(alternativeViolation.details.available_causal_alternatives).toEqual(expect.arrayContaining([
+      expect.objectContaining({ primary_tool: 'photoshop_apply_gaussian_blur',
+        prerequisite: expect.stringContaining('Ordinary 2D blur') }),
     ]));
     const late = await body(await cycle.handler({ next_pass: {
       request_key: 'repeat-line-late-stage', problem_id: 'edge-strategy-problem', document_id: 42,
@@ -3430,7 +3437,7 @@ describe('public compact Guard contract regressions', () => {
       paint_strategy: {
         construction_role: 'continuous-field',
         material_role: 'broad background value field',
-        visual_intent: 'continuous-field',
+        visual_intent: visualIntent,
       },
     });
 
@@ -3441,7 +3448,7 @@ describe('public compact Guard contract regressions', () => {
       paint_strategy: {
         construction_role: 'continuous-field',
         material_role: 'broad background value field',
-        visual_intent: 'continuous-field',
+        visual_intent: visualIntent,
         pressure_policy: 'none',
       },
       steps: expect.arrayContaining([
@@ -3659,13 +3666,47 @@ describe('public compact Guard contract regressions', () => {
 
   it('binds pressure policy to the selected brush candidate and requires executable simulated dynamics', async () => {
     const f = fixture({ brushInventory: true, establishedLegacyScene: true });
+    const root = path.join(f.dir, 'brush-profiles');
+    vi.stubEnv('PHOTOSHOP_BRUSH_PACK_RECORD_DIR', root);
+    mkdirSync(root, { recursive: true });
+    const packId = 'brush-pack-sha256:' + 'a'.repeat(64);
+    let names = ['Fur Bristle', 'Dry Fur'];
+    const inventory = fixtureInventory(names, 'compact-contract-fixture');
+    vi.spyOn(uxpClient, 'invokeUxpListBrushPresets').mockImplementation(async () => ({
+      ok: true, data: { total: names.length, presets: [...names], truncated: false },
+    }));
+    writeBrushPackRecord(root, { protocol: 'photoshop.brush_pack.manifest.v1', brush_pack_id: packId,
+      fingerprint_sha256: 'a'.repeat(64), source_kind: 'files', source_root: root,
+      created_at: '2026-12-03T00:00:00Z', assets: [], ingestion_status: 'imported',
+      attributed_presets: names.map((name, inventory_ordinal) => ({ name, inventory_ordinal, occurrence_index: 0 })),
+    });
+    const originalRole = materialBrushPreflight({ candidateDynamics: true }).roles[0];
+    const candidates = originalRole.candidate_evidence!;
+    const states = candidates.map(candidate => ({ preset_name: candidate.preset_name, occurrence_index: 0,
+      effective_settings: candidate.effective_settings, backend: 'uxp', runtime_revision: RUNTIME_STATE_VERSION, bridge_revision: UXP_BRIDGE_REVISION }));
+    const image = jpegMeta(f.dir, 'profile-evidence.jpg', 130);
+    for (const [index, state] of states.entries()) {
+      const candidate = candidates[index];
+      const binding = seedVerifiedBrushProbe(root, packId, inventory, state,
+        { preview_path: image.materialized_path, preview_sha256: image.sha256, operation_id: 'fixture' });
+      recordMediaBrushProfile({ ...binding, usable_visual_intents: ['texture', 'directional-mass'], material_roles: ['fur'],
+        mark_character: candidate.mark_character as any, useful_scale_range: candidate.useful_scale_range,
+        edge_behavior: candidate.edge_behavior as any, buildup_behavior: candidate.buildup_behavior as any,
+        rotation_meaningful: candidate.rotation_meaningful, recommended_pressure_policy: candidate.pressure_policy as any, known_caveats: [],
+      }, { recordDirectory: root, installedInventory: inventory });
+    }
+    const built = buildBrushPreflightFromProfiles({ brush_pack_id: packId, inventory_total: names.length,
+      preset_states: states, required_roles: ['broad-form'] }, { recordDirectory: root, installedInventory: inventory });
+    expect(built.complete).toBe(true);
+    const preflight = built.brush_preflight!;
     await f.setArtRun.handler({
       document_id: 42,
       process_dir: 'processes/candidate-pressure-process/run-01',
       painting_profile: 'nontrivial_painting',
       commentary_mode: 'technical',
-      brush_preflight: materialBrushPreflight({ candidateDynamics: true }),
+      brush_preflight: preflight,
     });
+    expect(f.runtime.store.artRunState(42, undefined)?.brush_preflight?.probe_inventory_id).toBe(inventory.id);
 
     const basePass = {
       problem_id: 'fur-pressure-candidate',
@@ -3691,15 +3732,17 @@ describe('public compact Guard contract regressions', () => {
 
     const dynamicStroke = strokeAction('dry-pressure-valid') as Record<string, any>;
     dynamicStroke.args.strokes[0].dynamics = { size: [8, 20] };
+    const nextPass = { ...basePass, request_key: 'fur-pressure-candidate-valid',
+      actions: [{ id: 'choose-dry-pressure-valid', tool: 'photoshop_select_brush_preset', args: { name: 'Dry Fur' } }, dynamicStroke] };
+    const before = f.counts();
+    names = [...names, 'Catalog changed'];
+    const rejected = await body(await f.cycle.handler({ next_pass: nextPass }));
+    expect(JSON.stringify(rejected.preflight_rejection)).toContain('brush_profile_evidence_stale');
+    expect(f.counts()).toEqual(before);
+    expect((await f.runtime.paintReadiness(42)).brush_preflight).toBe('stale');
+    names = names.slice(0, 2);
     const accepted = await body(await f.cycle.handler({
-      next_pass: {
-        ...basePass,
-        request_key: 'fur-pressure-candidate-valid',
-        actions: [
-          { id: 'choose-dry-pressure-valid', tool: 'photoshop_select_brush_preset', args: { name: 'Dry Fur' } },
-          dynamicStroke,
-        ],
-      },
+      next_pass: nextPass,
     }));
     expect(accepted.preflight_rejection, JSON.stringify(accepted.preflight_rejection)).toBeUndefined();
     expect(accepted.execution).toMatchObject({ phase: 'completed', failed: false });
@@ -6181,6 +6224,42 @@ describe('hot-loop compiler integration', () => {
         corrects_rejection_fingerprint: expect.any(String),
       }),
     ]);
+  });
+
+  it('splits the live tapered-fur payload after a failed dab strategy without removing brush dynamics', async () => {
+    const f = fixture();
+    await createHotLoopOwner(f, 'fur-split-owner');
+    await closeHotLoopOwner(f, 'fur-split-owner');
+    f.runtime.store.updatePaintingState(42, current => ({...current, painting_profile:'simple_graphic'}));
+    const prior = f.runtime.store.read('fur-split-owner');
+    f.runtime.store.write({...prior, id:'failed-fur-dabs', problem_id:'fur-strands',
+      args:{...prior.args, problem_id:'fur-strands', method_class:'paint',
+        steps:[{tool:'photoshop_paint_dabs',args:{layer_id:9,dabs:[{x:20,y:20}]}}]},
+      verdict:{...prior.verdict,target_resolved:'no',verdict:'neutral',disposition:'correct',
+        significance:{execution_effect:'material',global:{mean_abs_rgb_delta:0.02}}},
+      current_frame_authority:false, visual:true});
+    const setup = {id:'prepare-fur',tool:'photoshop_set_brush',args:{size:5,hardness:70,opacity:72,flow:85,spacing:10,roundness:100,use_pressure_size:false,use_pressure_opacity:false,airbrush:false}};
+    const strokes = Array.from({length:4},(_,n)=>({size:5,opacity:72,flow:85,color:{red:205,green:191,blue:169},
+      dynamics:{size:[5,1],opacity:[72,28],steps:10},
+      points:[{x:20+n*4,y:12},{x:18+n*4,y:27},{x:15+n*4,y:48},{x:13+n*4,y:57}]}));
+    const paint = {id:'fur',tool:'photoshop_paint_strokes',args:{document_id:42,layer_id:9,strokes}};
+    const before=f.counts().strokeCalls;
+    const result=await body(await f.cycle.handler({next_pass:{
+      request_key:'tapered-fur-trial',problem_id:'fur-strands',document_id:42,
+      goal:'Test directional tapered fur after the failed dab technique.',stage:'SHAPE',scale:'small',
+      region_bounds:{left:8,top:8,right:55,bottom:63},visual_intent:'texture',impact_class:'texture',
+      layer_separation_check:semanticLayerSeparation('continuation','low',true),
+      logical_layer:semanticLogicalLayer('hot-loop-owner','continue-logical-layer',{layerId:9,layerName:'Hot Loop Owner'}),
+      actions:[setup,paint],
+    }}));
+    expect(result.preflight_rejection,JSON.stringify(result.preflight_rejection)).toBeUndefined();
+    expect(result.compiler_repair_audit).toMatchObject({final_validation:'valid',repairs:[expect.objectContaining({kind:'split_defer'})]});
+    const record=f.runtime.store.read('tapered-fur-trial');
+    const executed=record.args.steps.find((s:any)=>s.tool==='photoshop_paint_strokes').args.strokes;
+    const deferred=result.compiler_repair_audit.deferred_next_pass.actions;
+    expect(deferred[0]).toMatchObject(setup);
+    expect([...executed,...deferred[1].args.strokes]).toEqual(strokes);
+    expect(f.counts().strokeCalls-before).toBe(1);
   });
 
   it('splits only a safe independent budget overflow and persists the deferred sub-pass for post-review continuation', async () => {

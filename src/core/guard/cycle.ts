@@ -50,9 +50,40 @@ export function confirmedPaintTargets(result) {
   return [...targets.values()];
 }
 
+/** Keep the evidence that matters to the next artistic decision on the
+ * compact route; the exact native receipts remain in the journal. */
+export function confirmedFootprintExecutions(result) {
+  const rows = [];
+  const collect = (payload, stepId) => {
+    if (!payload || typeof payload !== 'object') return;
+    if (Array.isArray(payload.content)) {
+      for (const body of parseTexts(payload)) collect(body, stepId);
+      return;
+    }
+    const details = payload.details ?? payload;
+    if (payload.ok === true && details.footprint_configuration_verified === true
+      && details.target_layer_pixel_change_verified === true && typeof details.footprint_profile_id === 'string'
+      && Array.isArray(details.footprint_pixel_evidence) && details.footprint_pixel_evidence.length > 0
+      && Number.isSafeInteger(details.executed_stroke_command_count) && details.executed_stroke_command_count > 0) {
+      rows.push({ ...(stepId ? { step_id: stepId } : {}), layer_id: details.layer_id ?? null,
+        footprint_profile_id: details.footprint_profile_id, executed_stroke_command_count: details.executed_stroke_command_count,
+        ...(Number.isSafeInteger(details.dab_count) ? { dab_count: details.dab_count } : {}),
+        changed_batch_count: details.footprint_pixel_evidence.length,
+        target_layer_pixel_change_verified: true, individual_marks_verified: false, composition_visibility_verified: false,
+        footprint_configuration_verified: true, footprint_mode_evidence: details.footprint_mode_evidence ?? { mode_relation: 'unverified', artistic_result: 'not-assessed' } });
+    }
+    if (payload.mutation_results && typeof payload.mutation_results === 'object') {
+      for (const [id, mutation] of Object.entries(payload.mutation_results)) collect(mutation, id);
+    } else collect(payload.mutation_result, stepId);
+  };
+  collect(result);
+  return rows;
+}
+
 function confirmedTargets(record) {
   const layerIds = new Set();
   const paintTargets = confirmedPaintTargets(record?.result);
+  const footprintExecutions = confirmedFootprintExecutions(record?.result);
   for (const target of paintTargets) layerIds.add(target.layer_id);
   const logicalLayers = [];
   let documentId = Number.isSafeInteger(record?.args?.document_id) ? record.args.document_id : undefined;
@@ -126,6 +157,7 @@ function confirmedTargets(record) {
     ...(layerIds.size ? { layer_ids: [...layerIds] } : {}),
     ...(logicalLayers.length ? { logical_layers: logicalLayers } : {}),
     ...(paintTargets.length ? { paint_targets: paintTargets } : {}),
+    ...(footprintExecutions.length ? { footprint_executions: footprintExecutions } : {}),
   };
 }
 
@@ -143,6 +175,7 @@ export function compactClosedPrevious(value) {
 }
 
 function nextState(record) {
+  if (record.resolved?.outcome === 'abandoned') return 'terminal_abandoned';
   if (record.execution === 'not-executed') return 'terminal_not_executed';
   if ((record.tool === 'photoshop_create_document' || record.tool === 'photoshop_open_image')
     && record.phase === 'completed' && record.failed) return 'terminal_bootstrap_failed';
@@ -300,19 +333,22 @@ export function cycleEnvelope(store, record, { replay = false, closed_previous, 
   const state = nextState(record);
   const terminalNotExecuted = state === 'terminal_not_executed';
   const terminalBootstrapFailure = state === 'terminal_bootstrap_failed';
+  const terminalAbandoned = state === 'terminal_abandoned';
   const bootstrap = record.tool === 'photoshop_create_document' || record.tool === 'photoshop_open_image';
   const resultBody = parseTexts(record.result).find(body => body?.execution === 'not-executed');
   const pendingReview = record.pending_review;
-  const nextRequiredAction = terminalNotExecuted
+  const nextRequiredAction = terminalAbandoned
+    ? 'The original document was closed; this operation remains abandoned and non-replayable. No report, acknowledgement, preview or reconciliation is required. Use a new guarded operation only for the intended current document.'
+    : terminalNotExecuted
     ? (typeof resultBody?.next_required_action === 'string'
         ? resultBody.next_required_action
-        : 'The operation was not executed. Submit a corrected or different operation; no preview, report, acknowledgement, verdict, rollback, or reconciliation is required.')
+        : 'The operation was confirmed not executed. Do not automatically repeat the same request; correct the concrete rejection using new relevant evidence or report the blocker. No preview, report, acknowledgement, verdict, rollback, or reconciliation is required.')
     : terminalBootstrapFailure
       ? 'The document-bootstrap command has a terminal exact failure. No preview, report, acknowledgement, or visual verdict is required. Do not blindly replay the identical request; correct the concrete failure before starting a new guarded bootstrap operation.'
     : state === 'awaiting_reconcile'
     ? (bootstrap
         ? `Call photoshop_guard_reconcile once with id="${record.id}". It must consult the durable UXP command receipt; do not create another document, read source code, or substitute list_documents as proof.`
-        : `Reconcile uncertain operation ${record.id} from fresh same-document state/preview evidence before any retry or new mutation.`)
+        : `Inspect native receipts and fresh same-document state/preview for uncertain operation ${record.id}. If outcome remains unknown, stop automatic repaint; missing confirmation is not evidence of unchanged pixels. Never replay or automatically undo.`)
     : state === 'awaiting_preview_recovery'
       ? `Obtain and attach a recovery preview for operation ${record.id}, then inspect/classify it before any new visual mutation.`
     : state === 'awaiting_visual_review'
@@ -321,10 +357,10 @@ export function cycleEnvelope(store, record, { replay = false, closed_previous, 
           : `Call photoshop_guard_review_image with operation_id=${record.id}, inspect the exact delivered review image(s), then call photoshop_guard_cycle_auto once with previous_operation_id + previous_observation. Include next_pass to continue, or omit it to finalize the last pass. Guard derives the technical report and exact durable receipt acknowledgement internally.`
         : `Continue through photoshop_guard_cycle_auto with the next_pass or painting_intent. Guard inherits the one outstanding confirmed nonvisual operation and closes its technical report/receipt internally. For explicit closure use previous_operation_id=${record.id}, without previous_observation. Do not switch to standalone report/ack/verdict tools or a next_operation payload.`;
   const significance = store.visualSignificance(record.id);
-  const visualReview = visualReviewPackage(record, significance);
+  const visualReview = terminalAbandoned ? null : visualReviewPackage(record, significance);
   const problemId = record.problem_id ?? record.args?.problem_id
     ?? projectionContext?.paintingState?.documents?.[String(presentationDocumentId)]?.active_problem?.problem_id;
-  const recovery = healthyCompletion && record.visual && record.tool !== 'photoshop_undo'
+  const recovery = !terminalAbandoned && healthyCompletion && record.visual && record.tool !== 'photoshop_undo'
     && record.args?.action_class !== 'ROLLBACK' && projectionContext && problemId
     ? store.artisticRecoveryForProblem(presentationDocumentId, problemId, record, projectionContext.records, projectionContext)
     : null;
@@ -357,8 +393,8 @@ export function cycleEnvelope(store, record, { replay = false, closed_previous, 
       strategy_feedback: recovery.strategy_feedback,
       strongest_known_frame: recovery.strongest_known_frame,
     } } : {}),
-    operation_receipt: terminalNotExecuted || terminalBootstrapFailure ? null : (record.operation_receipt ?? null),
-    required_user_report: terminalNotExecuted || terminalBootstrapFailure || (bootstrap && state === 'awaiting_reconcile') ? null : {
+    operation_receipt: terminalNotExecuted || terminalBootstrapFailure || terminalAbandoned ? null : (record.operation_receipt ?? null),
+    required_user_report: terminalNotExecuted || terminalBootstrapFailure || terminalAbandoned || (bootstrap && state === 'awaiting_reconcile') ? null : {
       operation_id: record.id,
       compatibility_only: true,
       required_for_compact_model_path: false,
@@ -376,7 +412,7 @@ export function cycleEnvelope(store, record, { replay = false, closed_previous, 
         ? { project_commentary_sidecar_path: record.preview.commentary_path }
         : {}),
     },
-    required_operation_ack: !terminalNotExecuted && !terminalBootstrapFailure && !(bootstrap && state === 'awaiting_reconcile') && record.operation_receipt ? {
+    required_operation_ack: !terminalNotExecuted && !terminalBootstrapFailure && !terminalAbandoned && !(bootstrap && state === 'awaiting_reconcile') && record.operation_receipt ? {
       protocol: 'photoshop.guard.operation_ack.v1',
       operation_id: record.id,
       receipt_token: record.operation_receipt.token,
@@ -388,7 +424,7 @@ export function cycleEnvelope(store, record, { replay = false, closed_previous, 
     next_required_action: nextRequiredAction,
     journal_record_path: store.file(record.id),
   };
-  if (!healthyCompletion) {
+  if (!healthyCompletion && !terminalAbandoned) {
     const failedBody = parseTexts(record.result).find(body => body?.ok === false);
     const step = failedBody?.failed_mutation_step;
     const mutationFailure = step ? failedBody?.mutation_results?.[step] : failedBody;
@@ -399,7 +435,7 @@ export function cycleEnvelope(store, record, { replay = false, closed_previous, 
     envelope.blocking_issue = mutationFailure?.message ?? record.error ?? (record.failed ? 'operation failed or requires reconciliation' : 'operation outcome is uncertain');
     if (!bootstrap && ['awaiting_reconcile', 'awaiting_preview_recovery'].includes(state)) envelope.delivery_recovery = {
       tool: 'photoshop_guard_reconcile', args: { id: record.id, capture_evidence: true },
-      next: 'Inspect fresh inline state/image, then reconcile with returned evidence ids and an honest outcome. Capture alone does not classify execution; never replay.',
+      next: 'Inspect native receipts and fresh inline state/image. Reconcile only if the outcome is established; otherwise retain uncertainty and report the blocker. Never replay.',
     };
     envelope.diagnostics = {
       route: 'MCP host -> embedded Photoshop Guard -> project dist/index.js -> Photoshop',
@@ -573,7 +609,8 @@ export async function executeLogicalOperation({
     let completed = store.complete(activeRecord, result);
     activeRecord = completed;
 
-    if (completed.visual && !completed.preview && completed.execution !== 'not-executed') {
+    if (completed.visual && !completed.preview && completed.execution !== 'not-executed'
+      && completed.resolved?.outcome !== 'abandoned') {
       await onProgress?.('after_preview');
       const afterArgs = materializeArguments(
         'photoshop_get_preview',

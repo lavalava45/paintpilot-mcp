@@ -276,7 +276,7 @@ const SEEDS: CapabilitySeed[] = [
     primaryTool: 'photoshop_paint_color_gradient',
     executionTools: ['photoshop_paint_color_gradient', 'photoshop_fill_layer'],
     requiredTools: ['photoshop_paint_color_gradient'],
-    limitations: ['Use fill_layer for an explicitly uniform base, or a linear gradient with 2–4 bounded stops only when spatial color variation is intended. Distinct from transparency/mask gradients. A base field does not prove that a depicted area or its required form/light/material structure is finished.'],
+    limitations: ['Use fill_layer for an explicitly uniform base, or a linear gradient with 2–4 bounded stops only when spatial color variation is intended. For a brief requiring a smooth continuous color field (e.g. a cool-to-warm poster background), prefer the native color gradient; retain brush-built variation when visible handwork is intended. Do not generalize this preference to modelling faces, fabric or other complex forms. Distinct from transparency/mask gradients. A base field does not prove that a depicted area or its required form/light/material structure is finished.'],
   },
   {
     id: 'gradient-mask',
@@ -659,7 +659,8 @@ export function selectPaintingMethod(
   const ordered = preference
     .map(id => byId.get(id))
     .filter((value): value is PaintingMethodCapability => !!value)
-    .filter(capability => capability.impactClasses.includes(impactClass))
+    .filter(capability => capability.visualIntents.includes(visualIntent)
+      && capability.impactClasses.includes(impactClass))
     .map((capability, index) => ({ capability, index, score: styleTraitScore(capability, options.styleTraitEvidence) }))
     .sort((a, b) => b.score - a.score || a.index - b.index)
     .map(row => row.capability);
@@ -680,7 +681,7 @@ export function selectPaintingMethod(
     return usable(capability) && options.executionTools!.every(tool => tools.includes(tool));
   }) : [];
   const selected = preferred ?? (executed.length === 1 ? executed[0] : undefined)
-    ?? ordered.find(capability => capability.availability !== 'unavailable' && !avoided.has(capability.id));
+    ?? ordered.find(usable);
   if (!selected) {
     throw new Error(`No available method for visual_intent=${visualIntent}, impact_class=${impactClass}`);
   }
@@ -691,8 +692,13 @@ export function selectPaintingMethod(
     if (seen.has(id)) continue;
     seen.add(id);
     const capability = byId.get(id);
-    if (capability && capability.availability !== 'unavailable' && !avoided.has(id)) fallbacks.push(capability);
+    if (capability && usable(capability)) fallbacks.push(capability);
   }
+  // Explicit catalog fallback links are only hints. They must not bypass the
+  // same intent/impact contract as selection, or outrank observed style traits.
+  // Ranking is planning guidance, never a claim about actual brush pixels.
+  fallbacks.sort((a, b) => styleTraitScore(b, options.styleTraitEvidence)
+    - styleTraitScore(a, options.styleTraitEvidence));
   return {
     visualIntent,
     impactClass,

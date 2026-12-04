@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PaintPilotStopControl } from '../src/core/guard/paintpilot-stop-control.js';
 import { EmbeddedGuardRuntime } from '../src/core/guard/runtime.js';
+import { currentStableCommandId, currentToolExecutionContext } from '../src/core/execution-context.js';
 
 describe('PaintPilot-owned explicit per-operation Stop', () => {
   it('persists an idempotent stop across instances and rejects tampered markers', () => {
@@ -42,6 +43,54 @@ describe('PaintPilot-owned explicit per-operation Stop', () => {
       await expect(runtime.invoke('photoshop_get_state', {}, 1000, { guardOperationId: 'exact-run' }))
         .resolves.toBeDefined();
       expect(calls).toBe(1);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('checks the parent Stop after host preflight for a distinct checkpoint operation', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'paintpilot-parent-stop-'));
+    try {
+      const stop = new PaintPilotStopControl(dir);
+      const runtime = Object.create(EmbeddedGuardRuntime.prototype) as any;
+      let calls = 0;
+      runtime.registry = { get: () => ({ tool: { inputSchema: { properties: {} } } }),
+        execute: async () => { calls++; return { content: [] }; } };
+      runtime.paintPilotStop = stop;
+      runtime.hostStopProbe = async () => {
+        stop.requestStop('visual-parent');
+        return { source: 'cos-host-stop', authoritative: true, state: 'running' };
+      };
+      runtime.requireHostStop = true;
+      await expect(runtime.invoke('photoshop_save_document', {}, 1000, {
+        guardOperationId: 'checkpoint-child', guardStopParentOperationId: 'visual-parent',
+      })).rejects.toThrow('paintpilot_stop_requested: visual-parent');
+      expect(calls).toBe(0);
+      expect(stop.readStop('checkpoint-child')).toBeUndefined();
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('inherits the parent Stop at physical dispatch without changing the checkpoint command identity', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'paintpilot-parent-physical-stop-'));
+    try {
+      const stop = new PaintPilotStopControl(dir);
+      const runtime = Object.create(EmbeddedGuardRuntime.prototype) as any;
+      let physicalCalls = 0;
+      runtime.registry = { get: () => ({ tool: { inputSchema: { properties: {} } } }),
+        execute: async () => {
+          expect(currentStableCommandId()).toBe('checkpoint-child');
+          const gate = currentToolExecutionContext()?.assertGuardMutationAllowed;
+          expect(gate).toBeTypeOf('function');
+          gate!();
+          stop.requestStop('visual-parent');
+          gate!();
+          physicalCalls++;
+          return { content: [] };
+        } };
+      runtime.paintPilotStop = stop;
+      await expect(runtime.invoke('photoshop_save_document', {}, 1000, {
+        guardOperationId: 'checkpoint-child', guardStopParentOperationId: 'visual-parent',
+      })).rejects.toThrow('paintpilot_stop_requested: visual-parent');
+      expect(physicalCalls).toBe(0);
+      expect(stop.readStop('checkpoint-child')).toBeUndefined();
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });

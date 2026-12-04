@@ -8,6 +8,8 @@ import type { PhotoshopBackendRouter } from '../src/platform/photoshop-backend.j
 import * as uxpClient from '../src/platform/uxp-bridge-client.js';
 import { writeBrushPackRecord, type BrushPackIngestionRecord } from '../src/core/brush-pack.js';
 import { recordStampMotifProfile } from '../src/core/brush-pack-profile.js';
+import { fixtureInventory, seedVerifiedBrushProbe } from './fixtures/verified-brush-probe.js';
+import { RUNTIME_STATE_VERSION, UXP_BRIDGE_REVISION } from '../src/core/guard/protocol-version.js';
 import { withToolExecutionContext } from '../src/core/execution-context.js';
 import { createPaintingTools } from '../src/tools/painting-tools.js';
 
@@ -43,23 +45,31 @@ function seedProfile(root: string) {
     attributed_presets: [{ name: presetName, occurrence_index: 0, inventory_ordinal: 0 }],
   };
   writeBrushPackRecord(root, record);
-  const profile = recordStampMotifProfile({
-    brush_pack_id: brushPackId, preset_name: presetName, occurrence_index: 0,
+  const inventory = fixtureInventory([presetName]);
+  const names = [presetName];
+  vi.spyOn(uxpClient, 'getUxpBridgeReadiness').mockResolvedValue({ ready: true, runtime_instance_witness: inventory.runtime_instance_witness } as any);
+  vi.spyOn(uxpClient, 'invokeUxpListBrushPresets').mockImplementation(async () => ({
+    ok: true, data: { total: names.length, presets: [...names], truncated: false },
+  }));
+  const binding = seedVerifiedBrushProbe(root, brushPackId, inventory, {
+    preset_name: presetName, occurrence_index: 0,
     effective_settings: { size: 80, opacity: 100, flow: 100 },
-    backend: 'uxp', runtime_revision: 'runtime-1', bridge_revision: 'bridge-1',
+    backend: 'uxp', runtime_revision: RUNTIME_STATE_VERSION, bridge_revision: UXP_BRIDGE_REVISION,
+  }, {
+    preview_path: evidencePath,
+    preview_sha256: createHash('sha256').update(bytes).digest('hex'),
+    operation_id: 'probe-stamp',
+  });
+  const profile = recordStampMotifProfile({
+    ...binding, brush_pack_id: brushPackId,
     classification_status: 'classified', motif_category: 'organic-motif', semantic_description: 'asymmetric organic motif',
     canonical_footprint_bounds: { left: 10, top: 20, right: 90, bottom: 80 },
     canonical_orientation_degrees: 0, useful_scale_range: { min_px: 20, max_px: 180 },
     mirror_x: 'allowed', mirror_y: 'restricted', rotation_policy: 'restricted',
     intended_use: ['support', 'background'], repetition_class: 'organic_instances',
     raw_placement: 'needs-integration', known_caveats: [],
-    evidence: {
-      preview_path: evidencePath,
-      preview_sha256: createHash('sha256').update(bytes).digest('hex'),
-      operation_id: 'probe-stamp',
-    },
-  }, { recordDirectory: root });
-  return { brushPackId, presetName, profile };
+  }, { recordDirectory: root, installedInventory: inventory });
+  return { brushPackId, presetName, profile, names };
 }
 
 function body(result: { content: Array<{ type: string; text?: string }> }): any {
@@ -76,7 +86,7 @@ function tool(router: PhotoshopBackendRouter) {
 describe('P0-E.4 bounded stamp-instance placement', () => {
   it('sends heterogeneous per-instance transforms as one UXP stable command and returns motif bounds', async () => {
     const root = dir();
-    const { brushPackId, presetName, profile } = seedProfile(root);
+    const { brushPackId, presetName, profile, names } = seedProfile(root);
     const router = { backendFor: vi.fn(async () => ({ kind: 'uxp' })) } as unknown as PhotoshopBackendRouter;
     const spy = vi.spyOn(uxpClient, 'invokeUxpPaintStampInstances').mockResolvedValue({
       ok: true,
@@ -109,6 +119,11 @@ describe('P0-E.4 bounded stamp-instance placement', () => {
       expect.objectContaining({ id: 'motif-a', category: 'organic-motif', stamp_profile_id: profile.profile_id, region_bounds: { left: 75, top: 75, right: 125, bottom: 125 } }),
       expect.objectContaining({ id: 'motif-b', category: 'organic-motif', stamp_profile_id: profile.profile_id, region_bounds: { left: 250, top: 190, right: 350, bottom: 290 } }),
     ]);
+    names.push('Catalog changed');
+    const stale = await withToolExecutionContext({ guardOperationId: 'guard-op-new' }, () => tool(router).handler(args));
+    expect(stale.isError).toBe(true);
+    expect(JSON.stringify(stale.content)).toContain('stamp_profile_not_found');
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 
   it('preserves exact partial identity and does not redispatch the same stable command on retry', async () => {

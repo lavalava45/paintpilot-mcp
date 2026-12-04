@@ -118,8 +118,9 @@ it('routes a narrow authored light-field to one native alpha-protected continuou
   }
   const bytes = jpeg.encode({ width, height, data }, 100).data;
   writeFileSync(file, bytes);
-  const build = (fieldOverrides: Record<string, unknown> = {}, opacity = 100, contour?: Array<{ x: number; y: number }>) => expandPainterlyPass({
+  const build = (fieldOverrides: Record<string, unknown> = {}, opacity = 100, contour?: Array<{ x: number; y: number }>, logical?: Record<string, unknown>) => expandPainterlyPass({
     document_id: 42,
+    ...(logical !== undefined ? { logical_layer: logical } : {}),
     painterly: {
       owner_id: 'side',
       reference_bounds: { left: 0, top: 0, right: 300, bottom: 300 },
@@ -182,6 +183,12 @@ it('routes a narrow authored light-field to one native alpha-protected continuou
   const rectangle = [{ x: 70, y: 30 }, { x: 112, y: 30 }, { x: 112, y: 260 }, { x: 70, y: 260 }];
   const triangle = rectangle.slice(0, 3);
   expect(build({}, 100, rectangle).pass.actions).not.toEqual(build({}, 100, triangle).pass.actions);
+  for (const logical of [{ layer_id: 99 }, { hypothesis_id: 'side', decision: 'create-new' },
+    { hypothesis_id: 'side', decision: 'continue-logical-layer', layer_id: 99 }]) {
+    expect(() => build({}, 100, undefined, logical)).toThrow('exact physical layer');
+  }
+  expect(build({}, 100, undefined, { hypothesis_id: 'side', decision: 'continue-logical-layer' })
+    .pass.logical_layer).toMatchObject({ hypothesis_id: 'side', layer_id: 3 });
 });
 it('leaves an already matching uniform region untouched rather than inventing improvement', () => {
   const flat = image(() => [80, 100, 120]);
@@ -332,6 +339,8 @@ it('refuses mixed authored actions, owner swaps, missing exact baseline and stal
       () => null
     )
   ).toThrow('exact physical');
+  expect(() => expandPainterlyPass({ ...raw, logical_layer: { layer_id: 99 } }, ctx, () => null))
+    .toThrow('exact physical layer');
   expect(() =>
     expandPainterlyPass(raw, { logical_layer_owners: ctx.logical_layer_owners }, () => null)
   ).toThrow('whole-frame');
@@ -546,6 +555,14 @@ it('compiles painterly through the real Guard without a Photoshop call, retainin
     owner_id: 'body',
     before_operation_id: 'before',
   });
+  const rejected = await compileGuardCycle({ next_pass: {
+    request_key: 'painterly-conflicting-rollback', document_id: 42,
+    goal: 'Refine the editable body from reference', stage: 'GLOBAL_BLOCK_IN', scale: 'small',
+    painterly: { ...parameters(), owner_id: 'body', reference: f.reference },
+    logical_layer: { hypothesis_id: 'body', decision: 'continue-logical-layer', rollback_value: 'high' },
+    layer_separation_check: { rollback_value: 'low' },
+  } }, store, registry);
+  expect(rejected.violations).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'painterly_rollback_value_conflict' })]));
   expect(dispatch).not.toHaveBeenCalled();
 });
 it('compiles owner-local continuous surface tone through Guard without broad scene relighting authority', async () => {

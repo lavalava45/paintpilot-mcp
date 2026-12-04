@@ -11,6 +11,7 @@ import {
   ContourGeometryError,
 } from './contour-geometry.js';
 import { solveConstruction, type ConstructionModel } from './object-construction.js';
+import { resolvePaintingLayerContract } from './layer-contract-fields.js';
 import { strokeExecutionBudget } from '../tools/painting-tools.js';
 
 // Original bounded adaptation of Hertzmann (SIGGRAPH 1998), not a copied implementation.
@@ -800,6 +801,8 @@ export function expandPainterlyPass(
     );
   const request = object(raw.painterly),
     ownerId = request.owner_id;
+  if (raw.target_owner_id !== undefined && raw.target_owner_id !== ownerId)
+    fail('painterly_owner_conflict', 'next_pass.painterly.owner_id', 'The painterly component must match the selected target_owner_id.');
   if (typeof ownerId !== 'string' || !ownerId)
     fail(
       'painterly_owner_required',
@@ -918,8 +921,27 @@ export function expandPainterlyPass(
     }
   } else source = readPainterlyJpeg(ref.path, ref.sha256);
   const before = readPainterlyJpeg(frame!.path, frame!.sha256, 'current_frame');
-  const layerId = owners[0].layer_id;
-  const supplied = object(raw.logical_layer);
+  const owner = owners[0];
+  const layer = resolvePaintingLayerContract({
+    logical: raw.logical_layer, separation: raw.layer_separation_check,
+    lifecycle: { kind: 'continue', ownerId: ownerId as string, decision: 'continue-logical-layer',
+      layerId: owner.layer_id, durableName: owner.layer_name },
+    rollbackFallback: owner.rollback_value,
+    rollbackFallbackSource: 'durable',
+    logicalDefaults: {
+      hypothesis: owner.hypothesis ?? `Painterly component ${ownerId}`,
+      ...(typeof owner.expected_independent_rollback === 'boolean'
+        ? { expected_independent_rollback: owner.expected_independent_rollback }
+        : ['low', 'moderate', 'high'].includes(String(owner.rollback_value))
+          ? { expected_independent_rollback: owner.rollback_value !== 'low' } : {}),
+    },
+  });
+  if (!layer.ok) return fail(layer.field.endsWith('rollback_value')
+    ? `painterly_rollback_value_${layer.kind}` : 'painterly_owner_conflict',
+    `next_pass.${layer.field}`, layer.message);
+  if (!layer.binding || layer.binding.kind === 'create')
+    return fail('painterly_owner_conflict', 'next_pass.logical_layer', 'Painterly requires an existing physical owner.');
+  const layerId = layer.binding.target;
   const clipBounds = {
     left: Math.min(...settings.clip_contour.map(p => p.x)),
     top: Math.min(...settings.clip_contour.map(p => p.y)),
@@ -937,11 +959,6 @@ export function expandPainterlyPass(
     // suspension. This never paints outside the existing opaque surface.
     if (settings.clip_exclusions.length) fail('surface_gradient_exclusions_unavailable',
       'painterly.clip_exclusions', 'Surface gradient requires pre-existing alpha holes; separate exclusions are not implemented');
-    if (supplied.hypothesis_id !== undefined && (supplied.hypothesis_id !== ownerId
-      || supplied.decision !== 'continue-logical-layer'
-      || (supplied.layer_id !== undefined && supplied.layer_id !== layerId))) {
-      fail('painterly_owner_conflict', 'next_pass.logical_layer', 'Continue the pinned physical surface owner');
-    }
     const declared = object(raw.region_bounds);
     if (raw.region_bounds !== undefined && (
       !['left', 'top', 'right', 'bottom'].every(k => finite(declared[k]))
@@ -988,14 +1005,8 @@ export function expandPainterlyPass(
         actions: [{ id: 'surface_tone', tool: 'photoshop_paint_color_gradient',
           method_id: 'continuous-color-field', args: gradient }],
         region_bounds: raw.region_bounds ?? clipBounds,
-        logical_layer: {
-          decision: 'continue-logical-layer', hypothesis_id: ownerId,
-          hypothesis: owners[0].hypothesis ?? `Continuous surface tone ${ownerId}`,
-          layer_id: layerId,
-          expected_independent_rollback: owners[0].expected_independent_rollback === true
-            || owners[0].rollback_value !== 'low',
-          ...supplied,
-        },
+        logical_layer: layer.logical,
+        ...(layer.separation ? { layer_separation_check: layer.separation } : {}),
       },
         provenance: {
           algorithm: 'native-alpha-protected-surface-gradient',
@@ -1060,17 +1071,6 @@ export function expandPainterlyPass(
     level.generated = generated.strokes.filter((s) => s.size === 2 * Number(level.radius)).length;
     level.deferred_candidates = Number(level.candidates) - Number(level.generated);
   }
-  if (
-    raw.logical_layer !== undefined &&
-    (supplied.hypothesis_id !== ownerId ||
-      supplied.decision !== 'continue-logical-layer' ||
-      (supplied.layer_id !== undefined && supplied.layer_id !== layerId))
-  )
-    fail(
-      'painterly_owner_conflict',
-      'next_pass.logical_layer',
-      'Must continue the selected component on its exact physical layer'
-    );
   const b = settings.reference_bounds;
   if (raw.region_bounds !== undefined) {
     const declared = object(raw.region_bounds);
@@ -1103,18 +1103,8 @@ export function expandPainterlyPass(
         },
       ],
       region_bounds: raw.region_bounds ?? clipBounds,
-      logical_layer: {
-        decision: 'continue-logical-layer',
-        hypothesis_id: ownerId,
-        hypothesis: owners[0].hypothesis ?? `Painterly component ${ownerId}`,
-        layer_id: layerId,
-        ...(typeof owners[0].expected_independent_rollback === 'boolean'
-          ? { expected_independent_rollback: owners[0].expected_independent_rollback }
-          : ['low', 'moderate', 'high'].includes(String(owners[0].rollback_value))
-            ? { expected_independent_rollback: owners[0].rollback_value !== 'low' }
-            : {}),
-        ...supplied,
-      },
+      logical_layer: layer.logical,
+      ...(layer.separation ? { layer_separation_check: layer.separation } : {}),
     },
     provenance: {
       ...generated.summary,

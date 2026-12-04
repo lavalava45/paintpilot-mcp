@@ -1,15 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createGuardTools } from '../src/tools/guard-tools.js';
 import { constructionOwnershipPlan, normalizeConstructionModel, expandConstructionPass } from '../src/core/object-construction.js';
 import { normalizeSceneOwnershipPlan, sceneComponentScopeIssue } from '../src/core/scene-ownership-plan.js';
 import { compileGuardCycle } from '../src/core/guard/cycle-compiler.js';
 import { ToolRegistry } from '../src/core/tool-registry.js';
+import { parseProtectedLayerContract, protectedLayerTargetError, assertProtectedLayerReplacementClass } from '../src/core/visual-microplan.js';
+import { collectCompactEdgeBindingViolations } from '../src/core/guard/compact-edge-bindings.js';
+import * as intentCompiler from '../src/core/guard/next-pass-compiler.js';
 
 import { parsePaintingIntent, normalizeGuardActionIds } from '../src/core/guard/painting-intent.js';
 import {
   NextPassCompilerError,
   compilePaintingIntentToNextPass,
+  consolidateCompatibleActions,
   resolvePlannerBinding,
 } from '../src/core/guard/next-pass-compiler.js';
 
@@ -96,13 +100,131 @@ function existingOwnerIntent() {
 }
 
 describe('NextPassCompiler', () => {
-  it('accepts a redundant create_layer alongside construction but rejects meaningful extra actions', () => {
+  it.each(['simple_graphic', 'nontrivial_painting'].flatMap(profile =>
+    [false, true].flatMap(sameEdge => [false, true].map(sameBounds => ({ profile, sameEdge, sameBounds })))))
+  ('preserves eyelid/cheek intent through compilation: $profile edge=$sameEdge bounds=$sameBounds', ({ profile, sameEdge, sameBounds }) => {
+    const base = existingOwnerIntent();
+    const a = { left: 10, top: 10, right: 90, bottom: 90 };
+    const b = sameBounds ? { ...a } : { left: 30, top: 30, right: 100, bottom: 100 };
+    const edges = [{ boundary_id: 'upper-eyelid', region_a: 'upper-eyelid', region_b: 'eye', class: 'hard' },
+      ...(!sameEdge ? [{ boundary_id: 'cheek-fur', region_a: 'cheek', region_b: 'fur', class: 'soft' }] : [])];
+    const raw = { ...base, edges, actions: base.actions!.map((action, index) => ({ ...action,
+      id: index ? 'second-mark' : 'first-mark',
+      edge_boundary_ids: [index && !sameEdge ? 'cheek-fur' : 'upper-eyelid'],
+      args: { ...action.args, clip_bounds: index ? b : a },
+    })) };
+    const original = structuredClone(raw);
+    const result = compilePaintingIntentToNextPass(raw as any, { compactPassContext: () => ({ ...existingOwnerContext(), painting_profile: profile }) });
+    const expected = raw.actions.map(action => ({ ...action, args: { ...action.args, layer_id: 17 } }));
+    const packages = sameEdge && sameBounds ? [{ ...expected[0], args: { ...expected[0].args,
+      strokes: [...(expected[0].args.strokes as any[]), ...(expected[1].args.strokes as any[])] } }] : expected;
+    expect(result.next_pass.actions).toEqual(packages);
+    expect(collectCompactEdgeBindingViolations(result.next_pass.edges, result.next_pass.actions as any[]).violations).toEqual([]);
+    expect(result.next_pass.protected_layer_ids).toContain(9);
+    expect(raw).toEqual(original);
+    if (!sameEdge && !sameBounds) console.log('EDGE_PACKAGE_EVIDENCE', JSON.stringify({ profile, input: raw.actions, output: result.next_pass.actions, protected: result.next_pass.protected_layer_ids }));
+  });
+  it('preserves Simple adjacent hard/soft edge actions, bounds, owner, order and input', () => {
+    const base = existingOwnerIntent();
+    const raw = { ...base, edges: [
+      { boundary_id: 'a', region_a: 'coat', region_b: 'cheek', class: 'hard' },
+      { boundary_id: 'b', region_a: 'coat', region_b: 'neck', class: 'soft' },
+    ], actions: base.actions!.map((action, index) => ({ ...action,
+      edge_boundary_ids: [index ? 'b' : 'a'],
+      args: { ...action.args, clip_bounds: { left: index * 40, top: 0, right: index * 40 + 40, bottom: 80 } },
+    })) };
+    const saved = structuredClone(raw);
+    const context = { compactPassContext: () => ({ ...existingOwnerContext(), painting_profile: 'simple_graphic' }) };
+    const result = compilePaintingIntentToNextPass(raw as any, context).next_pass;
+    const actions = result.actions as any[];
+    expect(actions.map(action => [action.id, action.edge_boundary_ids, action.args.clip_bounds, action.args.layer_id])).toEqual(
+      raw.actions.map(action => [action.id, action.edge_boundary_ids, action.args.clip_bounds, 17]));
+    expect(result.protected_layer_ids).toContain(9);
+    expect(raw).toEqual(saved);
+  });
+  it.each([false, true])('retries preflight exactly once if consolidation loses an authored edge (retry fails=%s)', async retryFails => {
+    const raw = { ...existingOwnerIntent(), edges: [{ boundary_id: 'coat-edge', region_a: 'coat', region_b: 'background', class: 'hard' }],
+      actions: existingOwnerIntent().actions!.map(action => ({ ...action, edge_boundary_ids: ['coat-edge'] })) };
+    const state = { painting_profile: 'simple_graphic', stage: 'FORM', scale: 'medium', document_incarnation_id: 'fixture-42',
+      logical_layer_owners: [{ hypothesis_id: 'coat-owner', layer_id: 17, layer_name: 'Coat', rollback_value: 'low' },
+        { hypothesis_id: 'background-owner', layer_id: 9, layer_name: 'Background' }] };
+    const store = { compactPassContext: () => state, collectClosePreviousErrors: () => [], collectPreflightErrors: () => [] } as any;
+    const registry = new ToolRegistry();
+    const dispatch = vi.fn(async () => { throw new Error('Unexpected Photoshop dispatch'); });
+    for (const name of ['photoshop_paint_strokes', 'photoshop_execute_visual_microplan', 'photoshop_get_preview'])
+      registry.register(name, { tool: { name, inputSchema: { type: 'object' } }, handler: dispatch });
+    const actual = intentCompiler.compilePaintingIntentToNextPass;
+    const spy = vi.spyOn(intentCompiler, 'compilePaintingIntentToNextPass').mockImplementation((...args) => {
+      const compiled = actual(...args);
+      if (!args[3] && compiled.unmerged_actions) delete (compiled.next_pass.actions as any[])[0].edge_boundary_ids;
+      if (args[3] && retryFails) for (const action of compiled.next_pass.actions as any[]) delete action.edge_boundary_ids;
+      return compiled;
+    });
+    try {
+      const cycle = await compileGuardCycle({ painting_intent: raw }, store, registry);
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(spy.mock.calls[1][3]).toBe(true);
+      expect(cycle.normalizations.map(row => row.code)).toContain('consolidation_reverted');
+      if (retryFails) {
+        expect(cycle.violations.map(row => row.code)).toEqual(expect.arrayContaining(['compact_edge_intent_unbound', 'consolidation_retry_failed']));
+        expect(cycle.rejection).toBeDefined();
+        expect(dispatch).not.toHaveBeenCalled();
+        return;
+      }
+      expect(cycle.violations, JSON.stringify(cycle.violations)).toEqual([]);
+      expect((cycle.nextOperation?.args as any).protected_layer_ids).toContain(9);
+      const steps = (cycle.nextOperation?.args as any).steps.filter((step: any) => step.tool === 'photoshop_paint_strokes');
+      expect(steps.map((step: any) => step.id)).toEqual(['fur-a', 'fur-b']);
+      expect(steps.every((step: any) => step.args.layer_id === 17 && step.edge_boundary_ids.includes('coat-edge'))).toBe(true);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally { spy.mockRestore(); }
+  });
+  it('preserves an explicitly selected coat layer 17 and protects background 9', () => {
+    const intent = existingOwnerIntent();
+    const result = compilePaintingIntentToNextPass(intent, { compactPassContext: existingOwnerContext });
+    expect(result.next_pass.logical_layer).toMatchObject({ layer_id: 17 });
+    expect(result.next_pass.protected_layer_ids).toEqual([9]);
+    expect((result.next_pass.actions as any[]).every(action => action.args.layer_id === 17)).toBe(true);
+    expect(() => compilePaintingIntentToNextPass({ ...intent, preserve: ['coat-owner', 'background-owner'] }, { compactPassContext: existingOwnerContext }))
+      .toThrow(/explicitly protected/);
+  });
+  it('does not merge referenced action results or differing authored metadata', () => {
+    const a = { id: 'a', tool: 'photoshop_paint_strokes', args: { strokes: [{ x: 1 }] }, description: 'first' };
+    const b = { ...a, id: 'b', description: 'second' };
+    expect(consolidateCompatibleActions([a, b])).toEqual([a, b]);
+    const c = { ...a, id: 'c' };
+    const d = { id: 'd', tool: 'photoshop_set_layer_opacity', args: { layer_id: '$steps.c.layer_id', opacity: 50 } };
+    expect(consolidateCompatibleActions([a, c, d])).toEqual([a, c, d]);
+  });
+  it('resolves one explicit rollback assessment for both layer contracts and rejects disagreement', () => {
+    const intent = existingOwnerIntent();
+    const store = { compactPassContext: existingOwnerContext };
+    const defaults = compilePaintingIntentToNextPass(intent, store).next_pass;
+    const logical = { ...(defaults.logical_layer as Record<string, unknown>), rollback_value: 'high' };
+    const separation = { ...(defaults.layer_separation_check as Record<string, unknown>), rollback_value: 'high' };
+    for (const explicit of [{ logical_layer: logical }, { layer_separation_check: separation }]) {
+      const resolved = compilePaintingIntentToNextPass(parsePaintingIntent({ ...intent, ...explicit }), store).next_pass;
+      expect(resolved).toMatchObject({ logical_layer: { hypothesis_id: 'coat-owner', layer_id: 17,
+        rollback_value: 'high' }, layer_separation_check: { rollback_value: 'high' } });
+    }
+    const normalized = compilePaintingIntentToNextPass(parsePaintingIntent({ ...intent, logical_layer: logical,
+      layer_separation_check: { ...separation, rollback_value: ' HIGH ' } }), store).next_pass;
+    expect(normalized).toMatchObject({ logical_layer: { rollback_value: 'high' },
+      layer_separation_check: { rollback_value: 'high' } });
+    expect(() => compilePaintingIntentToNextPass(parsePaintingIntent({ ...intent, logical_layer: logical,
+      layer_separation_check: { ...separation, rollback_value: 'low' } }), store)).toThrow(/Explicit rollback values disagree/);
+  });
+
+  it('accepts a redundant create_layer only for a new construction owner, preserving an explicit create/rebuild conflict', () => {
     const construction = { model_id: 'room-construction-v1', part_id: 'coat-owner',
       color: { red: 120, green: 80, blue: 40 } };
     const redundant = parsePaintingIntent({ ...existingOwnerIntent(), actions: [
       { tool: 'photoshop_create_layer', args: { document_id: 42 } },
     ], construction });
-    const result = compilePaintingIntentToNextPass(redundant, { compactPassContext: existingOwnerContext });
+    expect(() => compilePaintingIntentToNextPass(redundant, { compactPassContext: existingOwnerContext })).toThrow(/Choose exactly one/);
+    const newContext = () => ({ ...existingOwnerContext(), logical_layer_owners: [], painting_profile: 'simple_graphic',
+      scene_ownership_plan: { plan_id: 'new-scene', units: [{ semantic_id: 'coat', owner_id: 'coat-owner', role: 'Main coat mass' }] } });
+    const result = compilePaintingIntentToNextPass(redundant, { compactPassContext: newContext });
     expect(result.next_pass.construction).toEqual(construction);
     expect(result.next_pass.actions).toBeUndefined();
     expect(result.diagnostics.map(row => row.code)).toContain('intent_redundant_construction_layer_removed');
@@ -111,6 +233,165 @@ describe('NextPassCompiler', () => {
     ] });
     expect(() => compilePaintingIntentToNextPass(placed, { compactPassContext: existingOwnerContext }))
       .toThrow(/Choose exactly one/);
+  });
+  it.each(['simple_graphic', 'nontrivial_painting'])('compiles valid protected-layer contracts for replace and erase in %s', painting_profile => {
+    for (const action of ['replace', 'erase']) {
+      const pass = compilePaintingIntentToNextPass(parsePaintingIntent({ ...existingOwnerIntent(), action }),
+        { compactPassContext: () => ({ ...existingOwnerContext(), painting_profile }) }).next_pass;
+      const { protectedLayerIds, replaceProtectedLayerIds } = parseProtectedLayerContract(pass);
+      assertProtectedLayerReplacementClass(replaceProtectedLayerIds, pass.action_class);
+      expect(pass.action_class).toBe(action.toUpperCase());
+      expect(protectedLayerTargetError(17, protectedLayerIds, replaceProtectedLayerIds)).toBeNull();
+      expect(protectedLayerTargetError(9, protectedLayerIds, replaceProtectedLayerIds)).toContain('protected layer 9');
+    }
+  });
+  it.each(['clip_bounds', 'replacement_bounds'])('preserves nested %s and merges only equal geometry bounds', field => {
+    const bounds = { left: 0, top: 0, right: 20, bottom: 20 };
+    const make = (id: string, value: object) => ({ id, tool: 'photoshop_paint_regions', method_id: 'region-block-in',
+      args: { [field]: value, regions: [{ id }] } });
+    const a = make('a', bounds);
+    const b = make('b', { bottom: 20, right: 20, top: 0, left: 0 });
+    expect(consolidateCompatibleActions([a, b])).toEqual([{ ...a, args: { ...a.args, regions: [{ id: 'a' }, { id: 'b' }] } }]);
+    const c = make('c', { ...bounds, left: 80, right: 100 });
+    expect(consolidateCompatibleActions([a, c])).toEqual([a, c]);
+  });
+  it('keeps authored edge bindings attached to their own geometry', () => {
+    const make = (id: string) => ({ id, tool: 'photoshop_paint_regions', method_id: 'region-block-in',
+      edge_boundary_ids: [id], args: { regions: [{ id }] } });
+    const actions = [make('a'), make('b')];
+    const edges = ['a', 'b'].map(boundary_id => ({ boundary_id, region_a: boundary_id, region_b: 'background', class: 'hard' }));
+    const merged = consolidateCompatibleActions(actions);
+    expect(merged).toEqual(actions);
+    expect(collectCompactEdgeBindingViolations(edges, merged).violations).toEqual([]);
+  });
+  it.each([['photoshop_paint_regions', 'regions', 32], ['photoshop_paint_strokes', 'strokes', 250], ['photoshop_paint_dabs', 'dabs', 5000]] as const)(
+    'respects the %s public collection limit and order', (tool, key, limit) => {
+      const make = (id: string, count: number) => ({ id, tool, args: { [key]: Array.from({ length: count }, (_, i) => ({ id, i })) } });
+      const a = make('a', limit / 2), b = make('b', limit / 2);
+      expect(consolidateCompatibleActions([a, b])).toEqual([{ ...a, args: { [key]: [...a.args[key], ...b.args[key]] } }]);
+      const c = make('c', limit / 2 + 1);
+      expect(consolidateCompatibleActions([c, b])).toEqual([c, b]);
+    });
+  it('does not collapse two destructive region rebuild transactions into one', () => {
+    const a = { id: 'a', tool: 'photoshop_paint_regions', args: { replace_contents: true, regions: [{ id: 'a' }] } };
+    const b = { ...a, id: 'b', args: { ...a.args, regions: [{ id: 'b' }] } };
+    expect(consolidateCompatibleActions([a, b])).toEqual([a, b]);
+  });
+  it.each([['photoshop_paint_regions', 'regions'], ['photoshop_paint_strokes', 'strokes'], ['photoshop_paint_dabs', 'dabs']] as const)(
+    'copies only transferred %s geometry, without cloning accumulated marks or sharing mutable data', (tool, key) => {
+      const make = (id: string, left = 0) => ({
+        id, tool, method_id: 'method', edge_boundary_ids: ['edge'], description: 'metadata',
+        args: { clip_bounds: { left, right: 100, top: 0, bottom: 100 },
+          settings: [{ color: { red: 10, green: 20, blue: 30 } }],
+          [key]: [{ points: [{ x: 1, y: 2 }], id }] },
+      });
+      const input = [make('a'), make('b'), make('c'), make('d', 10), make('e', 10)];
+      const original = structuredClone(input);
+      const clone = structuredClone;
+      const copied: unknown[] = [];
+      let accumulator: unknown;
+      const spy = vi.spyOn(globalThis, 'structuredClone').mockImplementation((value, options) => {
+        copied.push(value);
+        const result = clone(value, options);
+        if (value === input[0]) accumulator = (result as typeof input[0]).args[key];
+        return result;
+      });
+      let output: ReturnType<typeof consolidateCompatibleActions>;
+      try {
+        output = consolidateCompatibleActions(input);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(copied).toHaveLength(5);
+      expect(copied[0]).toBe(input[0]);
+      expect(copied[1]).toBe(input[1].args[key]);
+      expect(copied[2]).toBe(input[2].args[key]);
+      expect(copied[3]).toBe(input[3]);
+      expect(copied[4]).toBe(input[4].args[key]);
+      expect(output).toEqual([
+        { ...original[0], args: { ...original[0].args, [key]: original.slice(0, 3).flatMap(a => a.args[key]) } },
+        { ...original[3], args: { ...original[3].args, [key]: original.slice(3).flatMap(a => a.args[key]) } },
+      ]);
+      const args = output[0].args as typeof input[0]['args'];
+      expect(args[key]).toBe(accumulator);
+      args[key][1].points[0].x = 999;
+      args.settings[0].color.red = 99;
+      args.clip_bounds.left = 99;
+      (output[0].edge_boundary_ids as string[]).push('new-edge');
+      expect(input).toEqual(original);
+      input[2].args[key][0].points[0].y = 999;
+      expect(args[key][2].points[0].y).toBe(2);
+    });
+  it('compares nested objects and array order, but does not serialize the excluded geometry', () => {
+    const geometry = [{ points: [{ x: 1, y: 2 }] }];
+    const make = (id: string, settings: unknown) => ({
+      id, tool: 'photoshop_paint_strokes', args: { strokes: geometry, settings },
+    });
+    const a = make('a', [{ x: 1, y: { red: 3, blue: 4 } }, 2]);
+    const b = make('b', [{ y: { blue: 4, red: 3 }, x: 1 }, 2]);
+    const c = make('c', [2, { x: 1, y: { red: 3, blue: 4 } }]);
+    const d = make('d', [2, { x: 1, y: { red: 3, blue: 5 } }]);
+    const stringify = JSON.stringify;
+    const serialized: string[] = [];
+    const spy = vi.spyOn(JSON, 'stringify').mockImplementation(((...args: Parameters<typeof JSON.stringify>) => {
+      const result = Reflect.apply(stringify, JSON, args);
+      if (typeof result === 'string') serialized.push(result);
+      return result;
+    }) as typeof JSON.stringify);
+    let output: ReturnType<typeof consolidateCompatibleActions>;
+    try {
+      output = consolidateCompatibleActions([a, b, c, d]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(output.map(row => row.id)).toEqual(['a', 'c', 'd']);
+    expect(serialized.length).toBeGreaterThan(0);
+    expect(serialized.every(value => !value.includes('"points"') && !value.includes('"strokes"'))).toBe(true);
+  });
+  it('preserves a first package and all unsupported/mixed/incompatible action boundaries without input aliases', () => {
+    const make = (id: string, key: 'strokes' | 'dabs' | 'regions', method_id = 'method') => ({
+      id, tool: 'photoshop_paint_' + key, method_id,
+      edge_boundary_ids: ['edge'], metadata: { notes: ['same artistic contract'] },
+      args: { [key]: [{ id, points: [{ x: 1, y: 2 }] }], settings: { options: [{ size: 5 }] } },
+    });
+    const a = make('a', 'strokes');
+    const b = make('b', 'strokes');
+    const c = make('c', 'dabs');
+    const d = make('d', 'regions');
+    const e = make('e', 'regions');
+    const unsupported = { id: 'unsupported', tool: 'photoshop_fill_layer', args: { color: { red: 1 }, strokes: [{ id: 'not-geometry' }] } };
+    const f = make('f', 'regions');
+    const g = make('g', 'regions', 'other-method');
+    const invalid = { id: 'invalid', tool: 'photoshop_paint_regions', args: { regions: { invalid: true } } };
+    const noArgs = { id: 'no-args', tool: 'photoshop_create_layer' };
+    const h = make('h', 'regions', 'other-method');
+    const input = [a, b, c, d, e, unsupported, f, g, invalid, noArgs, h];
+    const before = structuredClone(input);
+    const objects = new Set<object>();
+    const freeze = (value: unknown) => {
+      if (!value || typeof value !== 'object' || objects.has(value)) return;
+      objects.add(value);
+      Object.values(value).forEach(freeze);
+      Object.freeze(value);
+    };
+    freeze(input);
+    const isolated = (value: unknown) => {
+      if (!value || typeof value !== 'object') return;
+      expect(objects.has(value)).toBe(false);
+      Object.values(value).forEach(isolated);
+    };
+    const first = consolidateCompatibleActions([a]);
+    expect(first).toEqual([a]);
+    isolated(first);
+    const output = consolidateCompatibleActions(input);
+    expect(output).toEqual([
+      { ...a, args: { ...a.args, strokes: [...a.args.strokes, ...b.args.strokes] } },
+      c,
+      { ...d, args: { ...d.args, regions: [...d.args.regions, ...e.args.regions] } },
+      unsupported, f, g, invalid, noArgs, h,
+    ]);
+    isolated(output);
+    expect(input).toEqual(before);
   });
   it('unified admission inherits task scale and BOTH correction links without inventing unrelated intent', () => {
     const context: any = existingOwnerContext();
@@ -416,6 +697,21 @@ it('compiles generic first construction through the real cycle with no dummy act
   const cycle=await compileGuardCycle({painting_intent:raw},store,registry);
   expect(cycle.violations,JSON.stringify(cycle.violations)).toEqual([]);
   expect(cycle.nextOperation?.construction_provenance).toMatchObject({part_id:owner,pixel_geometry_verified:false});
+  const named = { ...raw, logical_layer: { hypothesis_id: owner, decision: 'create-new',
+    layer_name: '  Author chosen silhouette  ', rollback_value: ' HIGH ' } };
+  const namedIntent = await compileGuardCycle({ painting_intent: named }, store, registry);
+  const namedPass = compilePaintingIntentToNextPass(parsePaintingIntent(named), store).next_pass;
+  const namedDirect = await compileGuardCycle({ next_pass: namedPass }, store, registry);
+  for (const result of [namedIntent, namedDirect]) {
+    expect(result.violations, JSON.stringify(result.violations)).toEqual([]);
+    expect((result.nextOperation?.args as any).logical_layer).toMatchObject({ hypothesis_id: owner,
+      layer_name: 'Author chosen silhouette', rollback_value: 'high' });
+    expect((result.nextOperation?.args as any).layer_separation_check.rollback_value).toBe('high');
+  }
+  const conflictLayer = await compileGuardCycle({ painting_intent: { ...named,
+    logical_layer: { ...named.logical_layer, layer_id: 17 } } }, store, registry);
+  expect(conflictLayer.violations.length).toBeGreaterThan(0);
+  expect(dispatches).toBe(0);
   const linksInput = { ...raw,
     addresses_problem_id: 'director-global-defect',
     addresses_problem_ids: ['critic-previous-form'] };

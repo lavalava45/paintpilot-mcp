@@ -1,3 +1,5 @@
+import { bindPaintingActionLayer, layerCreationTarget } from '../layer-contract-fields.js';
+
 /** Bind a missing new-layer target only to the sole prior layer producer in
  * the same semantic owner pass. Deferred results are resolved by the ordinary
  * VisualMicroPlan executor; never guess a Photoshop numeric layer id. */
@@ -24,7 +26,7 @@ export function bindUniqueNewLayerStepTarget(
   // explicit foreign targets, or target edits before layer creation forbid repair.
   const eligible = new Set(['photoshop_create_layer', 'photoshop_fill_layer', 'photoshop_paint_regions', 'photoshop_get_preview']);
   if (actions.some(action => !eligible.has(String(action?.tool)))) return { pass, repairs: [] };
-  const reference = `$steps.${producerId}.details.layerId`;
+  const reference = layerCreationTarget(producerId);
   let missingCount = 0;
   for (const [index, action] of actions.entries()) {
     if (!['photoshop_fill_layer', 'photoshop_paint_regions'].includes(String(action?.tool))) continue;
@@ -48,21 +50,14 @@ export function bindUniqueNewLayerStepTarget(
   }
   if (!missingCount) return { pass, repairs: [] };
   const repaired = structuredClone(original);
-  const updated = repaired.actions as Array<Record<string, unknown>>;
   const repairs: Array<{ kind: 'inject_from_context'; path: string; source: string; reason: string }> = [];
-  const bind = (args: Record<string, unknown>, path: string): void => {
-    if (args.layer_id !== undefined) return;
-    args.layer_id = reference;
-    repairs.push({ kind: 'inject_from_context', path, source: `next_pass.actions[${producerIndex}].details.layerId`,
+  repaired.actions = actions.map((action, i) => {
+    if (!['photoshop_fill_layer', 'photoshop_paint_regions'].includes(String(action.tool))) return structuredClone(action);
+    const bound = bindPaintingActionLayer(action, reference);
+    for (const path of bound.injected) repairs.push({ kind: 'inject_from_context',
+      path: `next_pass.actions[${i}].${path}`, source: `next_pass.actions[${producerIndex}].details.layerId`,
       reason: 'The sole earlier create-layer action in this new semantic owner pass guarantees the target layer id at execution time.' });
-  };
-  updated.forEach((action, i) => {
-    const args = action.args as Record<string, unknown> | undefined;
-    if (action.tool === 'photoshop_fill_layer') bind(args!, `next_pass.actions[${i}].args.layer_id`);
-    else if (action.tool === 'photoshop_paint_regions') {
-      (args!.regions as Array<Record<string, unknown>>).forEach((region, j) =>
-        bind(region, `next_pass.actions[${i}].args.regions[${j}].layer_id`));
-    }
+    return bound.action;
   });
   return { pass: repaired, repairs };
 }

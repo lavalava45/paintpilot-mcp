@@ -232,6 +232,8 @@ describe('SessionStore user config persistence and precedence', () => {
     expect(store.userConfig(42)).toMatchObject({
       configured: { painting_profile: 'simple_graphic' },
       active_run_painting_profile: 'simple_graphic',
+      active_run_profile_locked: true,
+      active_run_profile_status: 'bound',
       painting_profile_applies_to: 'next_art_run',
     });
 
@@ -252,6 +254,8 @@ describe('SessionStore user config persistence and precedence', () => {
     expect(store.artRunState(42)?.painting_profile).toBe('simple_graphic');
     expect(store.userConfig(42).effective.painting_profile).toBe('nontrivial_painting');
     expect(store.userConfig(42).active_run_painting_profile).toBe('simple_graphic');
+    expect(store.userConfig(42).active_run_profile_locked).toBe(true);
+    expect(store.userConfig(43)).toMatchObject({ active_run_profile_status: 'none', active_run_profile_locked: null });
     expect(store.setArtRunState({ document_id: 43, process_dir: nextPath }).painting_profile)
       .toBe('nontrivial_painting');
     expect(store.artRunState(43)?.painting_profile_selection).toBe('nontrivial_painting');
@@ -269,6 +273,7 @@ describe('SessionStore user config persistence and precedence', () => {
     expect(store.setArtRunState({ document_id: 42, process_dir: 'processes/profile-auto-process/graphic', painting_profile: 'simple_graphic' }).painting_profile)
       .toBe('simple_graphic');
     expect(store.artRunState(42)?.painting_profile_selection).toBe('auto');
+    expect(store.userConfig(42)).toMatchObject({ active_run_profile_status: 'bound', active_run_profile_locked: false });
     expect(store.setArtRunState({ document_id: 43, process_dir: 'processes/profile-auto-process/complex', painting_profile: 'nontrivial_painting' }).painting_profile)
       .toBe('nontrivial_painting');
     expect(store.setArtRunState({ document_id: 44, process_dir: 'processes/profile-auto-process/default' }).painting_profile)

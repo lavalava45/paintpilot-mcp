@@ -596,6 +596,13 @@ it('ordinary simple-profile review requests the same whole-scene Critic without 
   const body=JSON.parse(result.content[0].text);
   expect(body.artistic_review.critic_role).toMatchObject({required:true,trigger:'early-scene'});
   expect(body.artistic_review.instruction).toContain(supportContactWeightInstruction('en'));
+  expect(body.artistic_review.optional_form_guidance).toContain('photoshop_analyze_value_structure');
+  expect(body.artistic_review.optional_form_guidance).toContain('low-frequency grayscale thumbnail');
+  expect(body.artistic_review.optional_form_guidance).toContain('one concrete form or tone correction');
+  expect(body.artistic_review.optional_form_guidance).toContain('flatness is intentional');
+  const compact:any=projectGuardDiagnostics(body,f.runtime.runtimeDirectory,{operation_id:'pass-1',sha256:'brief-hash'});
+  expect(compact.artistic_review.optional_form_guidance).toBe(body.artistic_review.optional_form_guidance);
+  expect(f.runtime.store.records().filter(r=>r.tool==='photoshop_analyze_value_structure')).toEqual([]);
   expect(result.content.filter((x:any)=>x.type==='image')).toHaveLength(1);
   expect(f.evaluate).not.toHaveBeenCalled();
 });
@@ -628,6 +635,7 @@ it('the durable store does not resurrect superseded journal images as current Cr
 it('actual review delivery and compact projection retain Critic role/public schema and never invoke a local provider', async () => {
   const f=fixture(),result:any=await f.review.handler({operation_id:'pass-3'});
   const body=JSON.parse(result.content[0].text);
+  expect(body.artistic_review).not.toHaveProperty('optional_form_guidance');
   expect(body.artistic_review.critic_role).toMatchObject({required:true,trigger:'early-scene',default_reviewer:'same-chat-role'});
   expect(body.next_required_action).toContain('Switch to Critic');
   const compact:any=projectGuardDiagnostics(body,f.runtime.runtimeDirectory,{operation_id:'pass-1',sha256:'brief-hash'});
@@ -675,6 +683,9 @@ function retainedFixture() {
 }
 it('repairs accepted contradictory caches through store reads, projection and current-frame review without drawing', async () => {
   const f = retainedFixture(), store = f.runtime.store, r = store.read('pass-3');
+  const delivered = await f.review.handler({ operation_id: r.id, review_scope: 'whole-scene' });
+  expect(delivered.isError).not.toBe(true);
+  expect(delivered.content.filter(item => item.type === 'image')).toHaveLength(1);
   const req = store.chatCriticRequest(r.id, undefined, true)!;
   const defect = { id: 'entrance', kind: 'composition-relation', part_ids: ['shell', 'door'], relation_ids: ['entrance'],
     visible: 'The entrance was absent before its independently owned construction.',

@@ -5,9 +5,12 @@ import {
   readBrushPackRecord,
   resolveBrushPackRecordDirectory,
   type BrushPackIngestionRecord,
+  type BrushPresetOccurrence,
 } from './brush-pack.js';
 import { effectiveSettingsFingerprint } from './brush-method-evidence.js';
 import { PAINTING_VISUAL_INTENTS, type PaintingVisualIntent } from './painting-method-palette.js';
+import { RUNTIME_STATE_VERSION, UXP_BRIDGE_REVISION } from './guard/protocol-version.js';
+import { readBrushProbeOperation, listBrushProbeOperations, normalizeFootprintIntent, validateFootprintTraits, inferFootprintQueryTraits, validateFootprintSampleModes, type FootprintTraits, type FootprintSampleModes } from './brush-probe-operation.js';
 
 export const BRUSH_PACK_MEDIA_PROFILE_PROTOCOL = 'photoshop.brush_pack.media_profile.v1' as const;
 export const BRUSH_PACK_STAMP_PROFILE_PROTOCOL = 'photoshop.brush_pack.stamp_profile.v1' as const;
@@ -36,6 +39,35 @@ export interface BrushPresetState extends BrushHostState {
   effective_settings: Record<string, unknown>;
 }
 
+/** Installed inventory is observed by the runtime, never asserted by the model. */
+export interface InstalledBrushInventory {
+  id: string;
+  presets: string[];
+  runtime_instance_witness: string;
+}
+export function resolveInstalledBrushInventory(raw: Record<string, unknown>, witness: string): InstalledBrushInventory {
+  if (!witness || raw.truncated !== false || !Array.isArray(raw.presets) || raw.total !== raw.presets.length
+    || !raw.presets.length || raw.presets.some(name => typeof name !== 'string' || !name.trim()))
+    throw new Error('installed_brush_inventory_unverified: require complete native inventory and runtime identity');
+  const presets = raw.presets as string[];
+  return { id: 'installed-inventory-sha256:' + sha256(stableJson([witness, presets])),
+    presets: [...presets], runtime_instance_witness: witness };
+}
+export function assertUniqueInstalledPreset(inventory: InstalledBrushInventory, name: string, index: number): void {
+  if (index !== 0 || inventory.presets.filter(item => item === name).length !== 1)
+    throw new Error('brush_preset_identity_ambiguous: exact unique installed name required; duplicate occurrences cannot be selected by name');
+}
+type ProfileSource = { brush_pack_id?: string; installed_inventory_id?: string };
+/** Separate from attribution: both sources must bind the same observed catalog. */
+type ProbeBinding = { probe_inventory_id?: string; receipt_state?: 'completed' };
+type ProfileOptions = { recordDirectory?: string; now?: string; installedInventory?: InstalledBrushInventory };
+function sourceKey(source: ProfileSource): string {
+  if (!!source.brush_pack_id === !!source.installed_inventory_id) throw new Error('brush_profile_source_required: choose imported pack or installed inventory');
+  if (source.brush_pack_id?.startsWith('installed-inventory-sha256:'))
+    throw new Error('installed_inventory_is_not_imported_pack');
+  return source.brush_pack_id ?? source.installed_inventory_id!;
+}
+
 export interface BrushProbeEvidence {
   preview_path: string;
   preview_sha256: string;
@@ -43,17 +75,66 @@ export interface BrushProbeEvidence {
   region_bounds?: { left: number; top: number; right: number; bottom: number };
 }
 
-export interface BrushProbeReceipt extends BrushPresetState {
+export interface BrushProbeReceipt extends BrushPresetState, ProbeBinding {
   protocol: 'photoshop.brush_pack.probe_receipt.v1';
-  brush_pack_id: string;
+  brush_pack_id?: string;
+  installed_inventory_id?: string;
   probe_operation_id: string;
   evidence: BrushProbeEvidence;
+  identity_readback?: Record<string, unknown>;
+  restoration?: Record<string, unknown>;
+  pixel_evidence?: Record<string, unknown>;
   layout: Record<string, unknown>;
   recorded_at: string;
 }
 
-export interface MediaBrushProfileInput extends BrushPresetState {
-  brush_pack_id: string;
+/** Native receipt completion and preset selection are not pixel-effect proof. */
+export function verifiedBrushProbeExecution(input: {
+  identity_readback?: unknown; restoration?: unknown; pixel_evidence?: unknown;
+}, preset: string): boolean {
+  const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : {};
+  const identity = record(input.identity_readback);
+  const restored = record(input.restoration);
+  const pixels = record(input.pixel_evidence);
+  const positiveCount = (value: unknown) => typeof value === 'number'
+    && Number.isSafeInteger(value) && value > 0 && value <= 960 * 820;
+  return identity.selection === preset && identity.after_dabs === preset && identity.after_strokes === preset
+    && restored.verified === true && Number.isSafeInteger(restored.document_id)
+    && Number(restored.document_id) > 0 && typeof restored.preset === 'string' && !!restored.preset.trim()
+    && pixels.target_status === 'changed' && pixels.target_nontransparent_pixels_before === 0
+    && positiveCount(pixels.target_nontransparent_pixels_after)
+    && pixels.composite_status === 'changed' && positiveCount(pixels.composite_changed_pixels);
+}
+
+/** A footprint observation does not attest a preset or an imported pack. */
+export function verifiedBrushFootprintExecution(input: Record<string, unknown>, requestedName: string): boolean {
+  const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : {};
+  const identity = record(input.identity_readback);
+  const restored = record(input.restoration);
+  const pixels = record(input.pixel_evidence);
+  const config = record(input.configuration_evidence);
+  try { validateFootprintSampleModes(config.sample_modes); } catch { return false; }
+  const positiveCount = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n > 0 && n <= 960 * 820;
+  const batchChanged = (value: unknown) => {
+    const batch = record(value);
+    return batch.protocol === 'photoshop.footprint.target_pixels.v1' && batch.target_status === 'changed'
+      && batch.component_size === 8 && positiveCount(batch.target_changed_pixels);
+  };
+  return [identity.selection, identity.after_dabs, identity.after_strokes].every(name => name === null || name === requestedName)
+    && config.stable_after_dabs === true && config.stable_after_strokes === true
+    && Object.keys(record(record(config.raw_options).currentToolOptions)).length > 0
+    && restored.observed_configuration_verified === true && restored.empty_workspace_verified === true
+    && restored.color_verified === true && pixels.target_status === 'changed'
+    && pixels.target_nontransparent_pixels_before === 0 && positiveCount(pixels.target_nontransparent_pixels_after)
+    && pixels.composite_status === 'changed' && positiveCount(pixels.composite_changed_pixels)
+    && batchChanged(pixels.dabs) && batchChanged(pixels.strokes);
+}
+
+export interface MediaBrushProfileInput extends BrushPresetState, ProbeBinding {
+  brush_pack_id?: string;
+  installed_inventory_id?: string;
   usable_visual_intents: PaintingVisualIntent[];
   material_roles: string[];
   mark_character: MediaMarkCharacter[];
@@ -79,7 +160,7 @@ export const STAMP_INTENDED_USES = [
 export type StampIntendedUse = (typeof STAMP_INTENDED_USES)[number];
 export type StampRepetitionClass = 'intentional_regular' | 'organic_instances' | 'unclassified';
 
-export interface StampMotifProfileInput extends BrushPresetState {
+export interface StampMotifProfileInput extends BrushPresetState, ProbeBinding {
   brush_pack_id: string;
   classification_status: 'classified' | 'unclassified';
   motif_category?: string;
@@ -183,7 +264,7 @@ function roleCandidateEvidence(profile: MediaBrushProfile, role: BrushSceneRole)
     mark_character: [...profile.mark_character],
     edge_behavior: profile.edge_behavior,
     buildup_behavior: profile.buildup_behavior,
-    useful_scale_range: { ...profile.useful_scale_range },
+    useful_scale_range: { min_px: profile.useful_scale_range.min_px, max_px: profile.useful_scale_range.max_px },
     rotation_meaningful: profile.rotation_meaningful,
     pressure_policy: pressurePolicy,
     dynamics_capability: {
@@ -259,9 +340,11 @@ function occurrenceKey(name: string, occurrenceIndex: number): string {
   return `${name}\u0000${occurrenceIndex}`;
 }
 
-function cacheKey(input: BrushPresetState & { brush_pack_id: string }): string {
+function cacheKey(input: BrushPresetState & ProfileSource & ProbeBinding): string {
   return stableJson({
     brush_pack_id: input.brush_pack_id,
+    ...(input.installed_inventory_id ? { installed_inventory_id: input.installed_inventory_id } : {}),
+    probe_inventory_id: input.probe_inventory_id,
     preset_name: input.preset_name.trim(),
     occurrence_index: input.occurrence_index,
     effective_settings_fingerprint: effectiveSettingsFingerprint(input.effective_settings),
@@ -291,8 +374,216 @@ function assertEvidence(evidence: BrushProbeEvidence): void {
   }
 }
 
-function validateProfileInput(input: MediaBrushProfileInput, record: BrushPackIngestionRecord): void {
-  assertPackPreset(record, input.preset_name, input.occurrence_index);
+type FootprintObservation = {
+  protocol: 'photoshop.brush_footprint.observation.v1';
+  profile_id: string;
+  requested_preset: string;
+  observed: string;
+  visual_traits?: FootprintTraits;
+  sample_modes?: FootprintSampleModes;
+  suitability: 'pass' | 'fail' | 'unknown';
+  intent: string;
+  probe_operation_id: string;
+  evidence: BrushProbeEvidence;
+  configuration_sha256: string;
+  catalog_sha256: string;
+  recorded_at: string;
+};
+
+function footprintDirectory(options: ProfileOptions): string {
+  return path.join(resolveBrushPackRecordDirectory(options.recordDirectory), 'footprint-observations');
+}
+
+function footprintId(operationId: string, intent: string): string {
+  return 'footprint-sha256:' + sha256(stableJson([operationId, intent]));
+}
+
+function footprintSample(operationId: string, options: ProfileOptions) {
+  const operation = readBrushProbeOperation(resolveBrushPackRecordDirectory(options.recordDirectory), operationId);
+  if (operation?.state !== 'completed' || operation.footprint_only !== true || operation.brush_pack_id !== null
+    || operation.result.footprint_eligible !== true || operation.result.preflight_eligible !== false
+    || !verifiedBrushFootprintExecution(operation.result, operation.preset_name))
+    throw new Error('brush_footprint_requires_verified_observation');
+  const evidence = operation.result.evidence as BrushProbeEvidence;
+  if (!evidence || evidence.operation_id !== operationId) throw new Error('brush_footprint_evidence_binding_invalid');
+  assertEvidence(evidence);
+  const configuration = operation.result.configuration_evidence as Record<string, unknown>;
+  const catalog = operation.result.catalog_sha256;
+  if (typeof catalog !== 'string' || !/^[a-f0-9]{64}$/.test(catalog)) throw new Error('brush_footprint_catalog_unverified');
+  return { operation, evidence, rawOptions: configuration.raw_options, sampleModes: validateFootprintSampleModes(configuration.sample_modes), configurationSha: sha256(stableJson(configuration.raw_options)), catalogSha: catalog };
+}
+
+export function brushFootprintCatalogSha(inventory: InstalledBrushInventory): string {
+  return sha256(stableJson(inventory.presets));
+}
+
+function footprintFile(id: string, options: ProfileOptions): string {
+  return path.join(footprintDirectory(options), sha256(id) + '.json');
+}
+
+function recordFootprint(args: Record<string, unknown>, options: ProfileOptions): Record<string, unknown> {
+  if (args.brush_pack_id !== undefined) throw new Error('brush_footprint_installed_only');
+  const row = args.profile as Record<string, unknown> | undefined;
+  const intent = typeof args.footprint_intent === 'string' ? args.footprint_intent.trim() : '';
+  const observed = typeof row?.observed === 'string' ? row.observed.trim() : '';
+  const suitability = row?.suitability;
+  const visualTraits = validateFootprintTraits(row?.visual_traits);
+  if (!row || typeof row.probe_operation_id !== 'string' || !intent || intent.length > 400
+    || observed.length < 12 || observed.length > 1200 || !['pass', 'fail', 'unknown'].includes(String(suitability)))
+    throw new Error('brush_footprint_requires_visual_description_intent_and_suitability');
+  const sample = footprintSample(row.probe_operation_id, options);
+  if (!options.installedInventory || sample.operation.inventory_id !== options.installedInventory.id
+    || sample.catalogSha !== brushFootprintCatalogSha(options.installedInventory)
+    || sample.operation.runtime_revision !== RUNTIME_STATE_VERSION || sample.operation.bridge_revision !== UXP_BRIDGE_REVISION)
+    throw new Error('brush_footprint_sample_stale');
+  const profileId = footprintId(row.probe_operation_id, intent);
+  const profile: FootprintObservation = { protocol: 'photoshop.brush_footprint.observation.v1', profile_id: profileId,
+    requested_preset: sample.operation.preset_name, observed, suitability: suitability as FootprintObservation['suitability'],
+    ...(visualTraits ? { visual_traits: visualTraits } : {}),
+    ...(sample.sampleModes ? { sample_modes: sample.sampleModes } : {}),
+    intent, probe_operation_id: row.probe_operation_id, evidence: sample.evidence, configuration_sha256: sample.configurationSha,
+    catalog_sha256: sample.catalogSha, recorded_at: options.now ?? new Date().toISOString() };
+  fs.mkdirSync(footprintDirectory(options), { recursive: true });
+  const file = footprintFile(profileId, options);
+  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(profile, null, 2), 'utf8');
+  fs.renameSync(temp, file);
+  return { ok: true, action: 'record_footprint', profile, identity_claim: 'not-certified', preflight_eligible: false };
+}
+
+function readFootprintObservation(file: string, options: ProfileOptions) {
+  const row = JSON.parse(fs.readFileSync(file, 'utf8')) as FootprintObservation;
+  validateFootprintTraits(row.visual_traits);
+  const sample = footprintSample(row.probe_operation_id, options);
+  if (row.sample_modes !== undefined && stableJson(validateFootprintSampleModes(row.sample_modes)) !== stableJson(sample.sampleModes))
+    throw new Error('brush_footprint_observation_corrupt');
+  if (row.protocol !== 'photoshop.brush_footprint.observation.v1' || row.profile_id !== footprintId(row.probe_operation_id, row.intent)
+    || path.basename(file) !== path.basename(footprintFile(row.profile_id, options))
+    || row.requested_preset !== sample.operation.preset_name || row.configuration_sha256 !== sample.configurationSha
+    || row.catalog_sha256 !== sample.catalogSha || stableJson(row.evidence) !== stableJson(sample.evidence)
+    || typeof row.observed !== 'string' || row.observed.length < 12 || !['pass', 'fail', 'unknown'].includes(row.suitability))
+    throw new Error('brush_footprint_observation_corrupt');
+  return { row, sample };
+}
+
+/** Exact raw-configuration revalidation is performed by UXP immediately
+ * before painting. A historical sample is never an exact preset certificate. */
+export function resolveFootprintBinding(id: string, options: ProfileOptions): {
+  profile_id: string; requested_preset: string; raw_options: Record<string, unknown>; sample_modes?: FootprintSampleModes;
+} {
+  if (!/^footprint-sha256:[a-f0-9]{64}$/.test(id) || !options.installedInventory)
+    throw new Error('brush_footprint_profile_invalid');
+  const { row, sample } = readFootprintObservation(footprintFile(id, options), options);
+  const inventory = options.installedInventory;
+  assertUniqueInstalledPreset(inventory, row.requested_preset, 0);
+  if (row.suitability !== 'pass' || sample.operation.inventory_id !== inventory.id || row.catalog_sha256 !== brushFootprintCatalogSha(inventory)
+    || sample.operation.runtime_revision !== RUNTIME_STATE_VERSION || sample.operation.bridge_revision !== UXP_BRIDGE_REVISION)
+    throw new Error('brush_footprint_profile_stale_or_unsuitable');
+  return { profile_id: id, requested_preset: row.requested_preset, raw_options: sample.rawOptions as Record<string, unknown>,
+    ...(sample.sampleModes ? { sample_modes: sample.sampleModes } : {}) };
+}
+
+export function planFootprints(args: Record<string, unknown>, options: ProfileOptions): Record<string, unknown> {
+  const inventory = options.installedInventory;
+  if (!inventory || args.brush_pack_id !== undefined) throw new Error('brush_footprint_installed_only');
+  const intent = typeof args.footprint_intent === 'string' ? args.footprint_intent.trim() : '';
+  if (!intent || intent.length > 400) throw new Error('brush_footprint_intent_required');
+  const searchIntent = normalizeFootprintIntent(intent);
+  const queryTraits = { ...inferFootprintQueryTraits(intent), ...validateFootprintTraits(args.footprint_traits) };
+  const limit = Math.max(1, Math.min(5, Math.floor(Number(args.candidate_limit ?? 4)) || 4));
+  const names = args.candidate_presets;
+  if (names !== undefined && (!Array.isArray(names) || names.length > 8 || names.some(n => typeof n !== 'string' || !n.trim())))
+    throw new Error('brush_footprint_candidate_names_invalid');
+  const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const desired = new Set(words(intent));
+  const score = (s: string) => [...new Set(words(s))].filter(word => desired.has(word)).length;
+  const catalogSha = brushFootprintCatalogSha(inventory);
+  const directory = footprintDirectory(options);
+  const cached: Array<FootprintObservation & { sample_current: boolean; fit_score: number; matched_traits: string[]; conflicting_traits: string[] }> = [];
+  for (const name of fs.existsSync(directory) ? fs.readdirSync(directory).filter(n => n.endsWith('.json')).sort() : []) {
+    try {
+      const { row, sample } = readFootprintObservation(path.join(directory, name), options);
+      assertUniqueInstalledPreset(inventory, row.requested_preset, 0);
+      const matchedTraits = Object.entries(queryTraits).filter(([key, value]) => row.visual_traits?.[key as keyof FootprintTraits] === value).map(([key, value]) => `${key}=${value}`);
+      const conflictingTraits = Object.entries(queryTraits).filter(([key, value]) => row.visual_traits?.[key as keyof FootprintTraits] !== undefined && row.visual_traits[key as keyof FootprintTraits] !== value).map(([key]) => key);
+      const fitScore = score(row.intent + ' ' + row.observed) + matchedTraits.length * 100;
+      if (!fitScore && normalizeFootprintIntent(row.intent) !== searchIntent && !((names as string[] | undefined)?.includes(row.requested_preset))) continue;
+      cached.push({ ...row, fit_score: fitScore, matched_traits: matchedTraits, conflicting_traits: conflictingTraits, sample_current: sample.operation.inventory_id === inventory.id
+        && row.catalog_sha256 === catalogSha && sample.operation.runtime_revision === RUNTIME_STATE_VERSION
+        && sample.operation.bridge_revision === UXP_BRIDGE_REVISION });
+    } catch { /* An invalid sample cannot be a recommendation. */ }
+  }
+  cached.sort((a, b) => Number(b.sample_current) - Number(a.sample_current)
+    || Number(b.suitability === 'pass') - Number(a.suitability === 'pass') || Number(a.conflicting_traits.length > 0) - Number(b.conflicting_traits.length > 0) || b.fit_score - a.fit_score
+    || a.profile_id.localeCompare(b.profile_id));
+  const admitted = new Set(listBrushProbeOperations(resolveBrushPackRecordDirectory(options.recordDirectory))
+    .filter(row => row.footprint_only && row.footprint_intent === searchIntent && row.inventory_id === inventory.id
+      && row.runtime_revision === RUNTIME_STATE_VERSION && row.bridge_revision === UXP_BRIDGE_REVISION)
+    .map(row => row.preset_name));
+  const examined = new Set([...admitted, ...cached.filter(row => row.sample_current && normalizeFootprintIntent(row.intent) === searchIntent).map(row => row.requested_preset)]);
+  const remaining = Math.max(0, 5 - admitted.size);
+  const sufficientCached = cached.find(row => row.sample_current && row.suitability === 'pass' && normalizeFootprintIntent(row.intent) === searchIntent
+    && row.catalog_sha256 === catalogSha && !row.conflicting_traits.length);
+  const relatedProfiles = cached.filter(row => row.sample_current && row.suitability === 'pass' && row.matched_traits.length && !row.conflicting_traits.length
+    && normalizeFootprintIntent(row.intent) !== searchIntent).slice(0, 2).map(row => ({ profile_id: row.profile_id, requested_preset: row.requested_preset,
+      observed: row.observed, matched_traits: row.matched_traits, suitability_for_new_intent: 'not-assessed', evidence: row.evidence,
+      ...(row.sample_modes ? { sample_modes: row.sample_modes } : {}) }));
+  const candidates = sufficientCached ? [] : [...new Set(names as string[] | undefined ?? inventory.presets.filter(name => score(name) > 0))]
+    .filter(name => !examined.has(name) && inventory.presets.filter(item => item === name).length === 1)
+    .sort((a, b) => score(b) - score(a) || a.localeCompare(b)).slice(0, Math.min(limit, remaining));
+  return { ok: true, action: 'plan_footprints', footprint_intent: intent, query_traits: queryTraits, cached: cached.slice(0, limit), related_profiles: relatedProfiles, candidates,
+    ...(sufficientCached ? { suggested_profile_id: sufficientCached.profile_id, new_probes_needed: false } : { new_probes_needed: relatedProfiles.length ? null : candidates.length > 0 }),
+    candidate_limit: limit, admitted_candidate_count: admitted.size, remaining_candidate_budget: remaining, identity_claim: 'not-certified', preflight_eligible: false,
+    selection_policy: 'Review relevant cached samples first, including related_profiles with observed matching traits; they are candidates for choice, not proof of suitability for a new intent. Stop when one meets the authored mark intent. Probe at most the bounded new candidates if necessary; never treat a name match as an artistic result.' };
+}
+
+type BoundProfile = BrushPresetState & ProfileSource & ProbeBinding & { evidence: BrushProbeEvidence };
+
+/** Every cache consumer validates the same native-completion and inventory
+ * binding. A legacy file or a model-supplied image cannot mint authority. */
+export function assertCurrentBrushProfileEvidence(input: BoundProfile, options: ProfileOptions): void {
+  sourceKey(input);
+  assertEvidence(input.evidence);
+  const inventory = options.installedInventory;
+  if (!inventory || !input.probe_inventory_id || input.probe_inventory_id !== inventory.id
+    || (input.installed_inventory_id && input.installed_inventory_id !== inventory.id))
+    throw new Error('brush_profile_inventory_stale_or_unverified');
+  if (input.backend !== 'uxp' || input.runtime_revision !== RUNTIME_STATE_VERSION || input.bridge_revision !== UXP_BRIDGE_REVISION)
+    throw new Error('brush_profile_runtime_stale');
+  assertUniqueInstalledPreset(inventory, input.preset_name, input.occurrence_index);
+  const directory = resolveBrushPackRecordDirectory(options.recordDirectory);
+  if (input.brush_pack_id) {
+    const pack = readBrushPackRecord(directory, input.brush_pack_id);
+    if (!pack) throw new Error('brush_pack_profile_pack_not_found');
+    assertPackPreset(pack, input.preset_name, input.occurrence_index);
+  }
+  const receipt = readBrushProbeReceipt(input.evidence.operation_id, options);
+  const operation = readBrushProbeOperation(directory, input.evidence.operation_id);
+  const result = operation?.state === 'completed' ? operation.result : undefined;
+  const evidence = result?.evidence as BrushProbeEvidence | undefined;
+  if (input.receipt_state !== 'completed' || !receipt || receipt.receipt_state !== 'completed'
+    || receipt.probe_operation_id !== receipt.evidence.operation_id || cacheKey(receipt) !== cacheKey(input)
+    || stableJson(receipt.evidence) !== stableJson(input.evidence)
+    || operation?.state !== 'completed' || operation.inventory_id !== inventory.id
+    || operation.brush_pack_id !== (input.brush_pack_id ?? null)
+    || operation.preset_name !== input.preset_name || operation.occurrence_index !== input.occurrence_index
+    || operation.runtime_revision !== input.runtime_revision || operation.bridge_revision !== input.bridge_revision
+    || result?.preflight_eligible !== true || result.probe_inventory_id !== inventory.id
+    || !verifiedBrushProbeExecution(receipt, input.preset_name)
+    || !verifiedBrushProbeExecution(result, input.preset_name)
+    || stableJson(receipt.identity_readback) !== stableJson(result.identity_readback)
+    || stableJson(receipt.restoration) !== stableJson(result.restoration)
+    || stableJson(receipt.pixel_evidence) !== stableJson(result.pixel_evidence)
+    || stableJson(evidence) !== stableJson(input.evidence)
+    || effectiveSettingsFingerprint((result.effective_settings ?? {}) as Record<string, unknown>) !== effectiveSettingsFingerprint(input.effective_settings))
+    throw new Error('brush_profile_requires_verified_probe_receipt');
+}
+
+function boundProfileId(input: BoundProfile, stamp = false): string {
+  return `${stamp ? 'stamp' : 'media'}-profile-sha256:${sha256(stableJson([cacheKey(input), input.evidence.operation_id]))}`;
+}
+
+function validateProfileInput(input: MediaBrushProfileInput): void {
   assertEvidence(input.evidence);
   if (!input.backend?.trim() || !input.runtime_revision?.trim()) throw new Error('brush_pack_profile_host_state_incomplete');
   if (!input.effective_settings || typeof input.effective_settings !== 'object') throw new Error('brush_pack_profile_effective_settings_required');
@@ -352,14 +643,12 @@ function validateStampProfileInput(input: StampMotifProfileInput, record: BrushP
 
 export function recordMediaBrushProfile(
   input: MediaBrushProfileInput,
-  options: { recordDirectory?: string; now?: string } = {}
+  options: ProfileOptions = {}
 ): MediaBrushProfile {
   const recordDirectory = resolveBrushPackRecordDirectory(options.recordDirectory);
-  const pack = readBrushPackRecord(recordDirectory, input.brush_pack_id);
-  if (!pack) throw new Error(`brush_pack_profile_pack_not_found: ${input.brush_pack_id}`);
-  validateProfileInput(input, pack);
-  const key = cacheKey(input);
-  const profileId = `media-profile-sha256:${sha256(key)}`;
+  assertCurrentBrushProfileEvidence(input, options);
+  validateProfileInput(input);
+  const profileId = boundProfileId(input);
   const profile: MediaBrushProfile = {
     ...structuredClone(input),
     preset_name: input.preset_name.trim(),
@@ -382,7 +671,7 @@ export function recordMediaBrushProfile(
 
 export function listMediaBrushProfiles(
   brushPackId: string,
-  options: { recordDirectory?: string } = {}
+  options: ProfileOptions = {}
 ): MediaBrushProfile[] {
   const recordDirectory = resolveBrushPackRecordDirectory(options.recordDirectory);
   const dir = profileDirectory(recordDirectory);
@@ -392,7 +681,12 @@ export function listMediaBrushProfiles(
     if (!name.endsWith('.json')) continue;
     try {
       const parsed = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')) as MediaBrushProfile;
-      if (parsed.protocol === BRUSH_PACK_MEDIA_PROFILE_PROTOCOL && parsed.brush_pack_id === brushPackId) out.push(parsed);
+      if (parsed.protocol !== BRUSH_PACK_MEDIA_PROFILE_PROTOCOL || sourceKey(parsed) !== brushPackId) continue;
+      assertCurrentBrushProfileEvidence(parsed, options);
+      validateProfileInput(parsed);
+      if (parsed.profile_id !== boundProfileId(parsed) || name !== path.basename(profileFile(recordDirectory, parsed.profile_id))
+        || parsed.effective_settings_fingerprint !== effectiveSettingsFingerprint(parsed.effective_settings)) continue;
+      out.push(parsed);
     } catch {
       // A corrupt unrelated cache entry is ignored here; exact requested profile ids are never synthesized.
     }
@@ -402,14 +696,14 @@ export function listMediaBrushProfiles(
 
 export function recordStampMotifProfile(
   input: StampMotifProfileInput,
-  options: { recordDirectory?: string; now?: string } = {}
+  options: ProfileOptions = {}
 ): StampMotifProfile {
   const recordDirectory = resolveBrushPackRecordDirectory(options.recordDirectory);
   const pack = readBrushPackRecord(recordDirectory, input.brush_pack_id);
   if (!pack) throw new Error(`brush_pack_stamp_profile_pack_not_found: ${input.brush_pack_id}`);
+  assertCurrentBrushProfileEvidence(input, options);
   validateStampProfileInput(input, pack);
-  const key = `stamp|${cacheKey(input)}`;
-  const profileId = `stamp-profile-sha256:${sha256(key)}`;
+  const profileId = boundProfileId(input, true);
   const profile: StampMotifProfile = {
     ...structuredClone(input),
     preset_name: input.preset_name.trim(),
@@ -432,7 +726,7 @@ export function recordStampMotifProfile(
 
 export function listStampMotifProfiles(
   brushPackId: string,
-  options: { recordDirectory?: string } = {}
+  options: ProfileOptions = {}
 ): StampMotifProfile[] {
   const recordDirectory = resolveBrushPackRecordDirectory(options.recordDirectory);
   const dir = profileDirectory(recordDirectory);
@@ -442,12 +736,80 @@ export function listStampMotifProfiles(
     if (!name.endsWith('.json')) continue;
     try {
       const parsed = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')) as StampMotifProfile;
-      if (parsed.protocol === BRUSH_PACK_STAMP_PROFILE_PROTOCOL && parsed.brush_pack_id === brushPackId) out.push(parsed);
+      if (parsed.protocol !== BRUSH_PACK_STAMP_PROFILE_PROTOCOL || parsed.brush_pack_id !== brushPackId) continue;
+      assertCurrentBrushProfileEvidence(parsed, options);
+      const pack = readBrushPackRecord(recordDirectory, brushPackId);
+      if (!pack) continue;
+      validateStampProfileInput(parsed, pack);
+      if (parsed.profile_id !== boundProfileId(parsed, true) || name !== path.basename(profileFile(recordDirectory, parsed.profile_id))
+        || parsed.effective_settings_fingerprint !== effectiveSettingsFingerprint(parsed.effective_settings)) continue;
+      out.push(parsed);
     } catch {
       continue;
     }
   }
   return out.sort((a, b) => a.profile_id.localeCompare(b.profile_id));
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+function records(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.map(record) : [];
+}
+export function hasProfileBackedPreflight(value: unknown): boolean {
+  const preflight = record(value);
+  return !!preflight.probe_inventory_id || !!preflight.brush_pack_id
+    || preflight.inventory_query === 'installed-inventory'
+    || records(preflight.roles).some(role =>
+    !!role.profile_id || records(role.candidate_evidence).some(candidate => !!candidate.profile_id));
+}
+
+/** Check persisted preflight as well as freshly built output. Never refresh
+ * its witness merely because the caller is now in another runtime. */
+export function assertCurrentBrushPreflight(value: unknown, options: ProfileOptions): void {
+  if (!hasProfileBackedPreflight(value)) return;
+  const preflight = record(value);
+  const inventory = options.installedInventory;
+  if (!inventory || preflight.probe_inventory_id !== inventory.id
+    || preflight.runtime_instance_witness !== inventory.runtime_instance_witness
+    || preflight.inventory_total !== inventory.presets.length)
+    throw new Error('brush_profile_preflight_inventory_stale_or_unverified');
+  const source = typeof preflight.brush_pack_id === 'string' && preflight.brush_pack_id
+    ? preflight.brush_pack_id : inventory.id;
+  const profiles = new Map(listMediaBrushProfiles(source, options).map(profile => [profile.profile_id, profile]));
+  const verify = (candidate: Record<string, unknown>, name: unknown) => {
+    const profile = profiles.get(String(candidate.profile_id));
+    if (!profile || profile.preset_name !== name || !candidate.effective_settings
+      || effectiveSettingsFingerprint(record(candidate.effective_settings)) !== profile.effective_settings_fingerprint)
+      throw new Error('brush_profile_preflight_receipt_mismatch:' + String(candidate.profile_id));
+    return profile;
+  };
+  const roles = records(preflight.roles);
+  if (!roles.length) throw new Error('brush_profile_preflight_roles_missing');
+  for (const role of roles) {
+    const preferred = verify(role, role.preferred_preset);
+    if (role.pressure_policy !== preferred.recommended_pressure_policy)
+      throw new Error('brush_profile_preflight_pressure_mismatch');
+    const candidates = records(role.candidate_evidence);
+    const byName = new Map<string, string>();
+    for (const candidate of candidates) {
+      const profile = verify(candidate, candidate.preset_name);
+      // The evidence fields are role-independent; only ranking is role-specific.
+      const expected = roleCandidateEvidence(profile, 'broad-form');
+      for (const field of ['mark_character', 'edge_behavior', 'buildup_behavior', 'useful_scale_range',
+        'rotation_meaningful', 'pressure_policy', 'dynamics_capability'] as const) {
+        if (stableJson(candidate[field]) !== stableJson(expected[field]))
+          throw new Error('brush_profile_preflight_candidate_conflict:' + field);
+      }
+      if (byName.has(profile.preset_name)) throw new Error('brush_profile_preflight_candidate_ambiguous');
+      byName.set(profile.preset_name, profile.profile_id);
+    }
+    if (byName.get(preferred.preset_name) !== preferred.profile_id
+      || !Array.isArray(role.alternative_presets)
+      || role.alternative_presets.some(name => !byName.has(String(name))))
+      throw new Error('brush_profile_preflight_candidate_mismatch');
+  }
 }
 
 function profileMatchesState(profile: MediaBrushProfile, state: BrushPresetState): boolean {
@@ -459,6 +821,21 @@ function profileMatchesState(profile: MediaBrushProfile, state: BrushPresetState
     && (profile.bridge_revision ?? null) === (state.bridge_revision ?? null);
 }
 
+/** A new completed attempt has its own profile identity. Select only one
+ * current profile per exact preset so a repeat cannot create fake alternatives. */
+function currentProfilesForStates(source: string, states: Map<string, BrushPresetState>, options: ProfileOptions): MediaBrushProfile[] {
+  const directory = resolveBrushPackRecordDirectory(options.recordDirectory);
+  const selected = new Map<string, { profile: MediaBrushProfile; attempt: number }>();
+  for (const profile of listMediaBrushProfiles(source, options)) {
+    const key = occurrenceKey(profile.preset_name, profile.occurrence_index);
+    const state = states.get(key);
+    if (!state || !profileMatchesState(profile, state)) continue;
+    const attempt = readBrushProbeOperation(directory, profile.evidence.operation_id)?.probe_attempt ?? -1;
+    if (!selected.has(key) || selected.get(key)!.attempt < attempt) selected.set(key, { profile, attempt });
+  }
+  return [...selected.values()].map(row => row.profile);
+}
+
 function rolesCovered(profiles: MediaBrushProfile[], roles: BrushSceneRole[]): Set<BrushSceneRole> {
   const covered = new Set<BrushSceneRole>();
   for (const role of roles) {
@@ -468,32 +845,48 @@ function rolesCovered(profiles: MediaBrushProfile[], roles: BrushSceneRole[]): S
   return covered;
 }
 
-export function planBrushPackProfiling(input: {
-  brush_pack_id: string;
+function sourcePresets(input: ProfileSource, options: ProfileOptions): BrushPresetOccurrence[] {
+  sourceKey(input);
+  const inventory = options.installedInventory;
+  if (!inventory) throw new Error('brush_profile_inventory_unverified');
+  if (input.installed_inventory_id) {
+    if (!inventory || inventory.id !== input.installed_inventory_id) throw new Error('installed_brush_inventory_stale');
+    const counts = new Map<string, number>();
+    for (const name of inventory.presets) counts.set(name, (counts.get(name) ?? 0) + 1);
+    return inventory.presets.flatMap((name, inventory_ordinal) =>
+      counts.get(name) === 1 ? [{ name, inventory_ordinal, occurrence_index: 0 }] : []);
+  }
+  const pack = readBrushPackRecord(resolveBrushPackRecordDirectory(options.recordDirectory), input.brush_pack_id!);
+  if (!pack || pack.ingestion_status !== 'imported') throw new Error('brush_pack_profile_requires_imported_pack');
+  return (pack.attributed_presets ?? []).filter(row => row.occurrence_index === 0
+    && inventory.presets.filter(name => name === row.name).length === 1);
+}
+
+export function planBrushPackProfiling(input: ProfileSource & {
   preset_states: BrushPresetState[];
+  candidate_presets?: string[];
   required_roles?: BrushSceneRole[];
   candidate_limit?: number;
-}, options: { recordDirectory?: string } = {}) {
-  const recordDirectory = resolveBrushPackRecordDirectory(options.recordDirectory);
-  const pack = readBrushPackRecord(recordDirectory, input.brush_pack_id);
-  if (!pack || pack.ingestion_status !== 'imported') throw new Error('brush_pack_profile_requires_imported_pack');
+}, options: ProfileOptions = {}) {
+  const attributed = sourcePresets(input, options);
+  const candidateNames = new Set(input.candidate_presets ?? []);
+  const sourceDetails = input.installed_inventory_id
+    ? { installed_inventory_id: input.installed_inventory_id, inventory_total: options.installedInventory!.presets.length }
+    : {};
   const requiredRoles = input.required_roles?.length ? [...new Set(input.required_roles)] : DEFAULT_BRUSH_SCENE_ROLES;
   const limit = Math.max(1, Math.min(8, Math.floor(input.candidate_limit ?? 4)));
   const stateByPreset = new Map(input.preset_states.map(state => [occurrenceKey(state.preset_name, state.occurrence_index), state]));
-  const allProfiles = listMediaBrushProfiles(input.brush_pack_id, { recordDirectory });
-  const currentProfiles = allProfiles.filter(profile => {
-    const state = stateByPreset.get(occurrenceKey(profile.preset_name, profile.occurrence_index));
-    return !!state && profileMatchesState(profile, state);
-  });
+  const currentProfiles = currentProfilesForStates(sourceKey(input), stateByPreset, options);
   const covered = rolesCovered(currentProfiles, requiredRoles);
   const missingRoles = requiredRoles.filter(role => !covered.has(role));
   if (missingRoles.length === 0) {
-    return { complete: true, covered_roles: [...covered], missing_roles: [], candidates: [], cached_profile_ids: currentProfiles.map(p => p.profile_id) };
+    return { ...sourceDetails, complete: true, covered_roles: [...covered], missing_roles: [], candidates: [], cached_profile_ids: currentProfiles.map(p => p.profile_id) };
   }
 
   const cachedPresetKeys = new Set(currentProfiles.map(p => occurrenceKey(p.preset_name, p.occurrence_index)));
-  const candidates = (pack.attributed_presets ?? [])
-    .filter(row => stateByPreset.has(occurrenceKey(row.name, row.occurrence_index)))
+  const candidates = attributed
+    .filter(row => stateByPreset.has(occurrenceKey(row.name, row.occurrence_index))
+      || (!!input.installed_inventory_id && candidateNames.has(row.name)))
     .filter(row => !cachedPresetKeys.has(occurrenceKey(row.name, row.occurrence_index)))
     .slice(0, limit)
     .map((row, index) => ({
@@ -510,12 +903,13 @@ export function planBrushPackProfiling(input: {
       },
     }));
   return {
+    ...sourceDetails,
     complete: false,
     covered_roles: [...covered],
     missing_roles: missingRoles,
     candidates,
     bounded_candidate_limit: limit,
-    selection_policy: 'deterministic attributed-preset order; stop once required scene-role coverage is evidence-supported',
+    selection_policy: 'deterministic verified inventory order; stop once required scene-role coverage is evidence-supported',
   };
 }
 
@@ -523,19 +917,16 @@ function workingScale(profile: MediaBrushProfile): string {
   return `${Math.round(profile.useful_scale_range.min_px)}-${Math.round(profile.useful_scale_range.max_px)}px`;
 }
 
-export function buildBrushPreflightFromProfiles(input: {
-  brush_pack_id: string;
+export function buildBrushPreflightFromProfiles(input: ProfileSource & {
   inventory_total: number;
   preset_states: BrushPresetState[];
   required_roles?: BrushSceneRole[];
-}, options: { recordDirectory?: string } = {}) {
-  const recordDirectory = resolveBrushPackRecordDirectory(options.recordDirectory);
+}, options: ProfileOptions = {}) {
   const requiredRoles = input.required_roles?.length ? [...new Set(input.required_roles)] : DEFAULT_BRUSH_SCENE_ROLES;
   const states = new Map(input.preset_states.map(state => [occurrenceKey(state.preset_name, state.occurrence_index), state]));
-  const profiles = listMediaBrushProfiles(input.brush_pack_id, { recordDirectory }).filter(profile => {
-    const state = states.get(occurrenceKey(profile.preset_name, profile.occurrence_index));
-    return !!state && profileMatchesState(profile, state);
-  });
+  sourcePresets(input, options);
+  if (input.inventory_total !== options.installedInventory!.presets.length) throw new Error('brush_profile_inventory_total_mismatch');
+  const profiles = currentProfilesForStates(sourceKey(input), states, options);
   const roles = [];
   const missingRoles: BrushSceneRole[] = [];
   for (const role of requiredRoles) {
@@ -568,7 +959,7 @@ export function buildBrushPreflightFromProfiles(input: {
   if (missingRoles.length) {
     return {
       complete: false,
-      brush_pack_id: input.brush_pack_id,
+      ...(input.installed_inventory_id ? { installed_inventory_id: input.installed_inventory_id } : { brush_pack_id: input.brush_pack_id }),
       missing_role_coverage: missingRoles,
       available_profile_ids: profiles.map(profile => profile.profile_id),
     };
@@ -579,8 +970,10 @@ export function buildBrushPreflightFromProfiles(input: {
       completed: true,
       inventory_observed: true,
       inventory_total: input.inventory_total,
-      inventory_query: `brush_pack_id=${input.brush_pack_id}`,
-      brush_pack_id: input.brush_pack_id,
+      runtime_instance_witness: options.installedInventory!.runtime_instance_witness,
+      probe_inventory_id: options.installedInventory!.id,
+      ...(input.installed_inventory_id ? { inventory_query: 'installed-inventory' }
+        : { inventory_query: `brush_pack_id=${input.brush_pack_id}`, brush_pack_id: input.brush_pack_id }),
       roles,
     },
   };
@@ -630,17 +1023,32 @@ function sceneRolesFromUnknown(value: unknown): BrushSceneRole[] | undefined {
 
 export function executeBrushPackProfileAction(
   args: Record<string, unknown>,
-  options: { recordDirectory?: string; now?: string } = {}
+  options: ProfileOptions = {}
 ): Record<string, unknown> {
   const action = typeof args.action === 'string' ? args.action : '';
+  if (action === 'record_footprint') return recordFootprint(args, options);
+  if (action === 'plan_footprints') return planFootprints(args, options);
+  const source = (): ProfileSource => {
+    if (typeof args.brush_pack_id === 'string' && args.brush_pack_id.trim()) return { brush_pack_id: args.brush_pack_id.trim() };
+    if (args.brush_pack_id !== undefined) throw new Error('brush_pack_id_invalid');
+    if (!options.installedInventory) throw new Error('installed_brush_inventory_unavailable');
+    return { installed_inventory_id: options.installedInventory.id };
+  };
   if (action === 'plan') {
-    if (typeof args.brush_pack_id !== 'string' || !args.brush_pack_id.trim()) throw new Error('brush_pack_profile plan requires brush_pack_id');
+    const resolvedSource = source();
+    const names = args.candidate_presets;
+    if (names !== undefined && (!resolvedSource.installed_inventory_id || !Array.isArray(names)
+      || names.length < 1 || names.length > 8 || names.some(name => typeof name !== 'string' || !name.trim()))) {
+      throw new Error('brush_profile_candidate_presets_requires_installed_inventory_and_1_to_8_exact_names');
+    }
+    const candidatePresets = names as string[] | undefined;
     return {
       ok: true,
       action,
       ...planBrushPackProfiling({
-        brush_pack_id: args.brush_pack_id.trim(),
-        preset_states: presetStatesFromUnknown(args.preset_states),
+        ...resolvedSource,
+        preset_states: presetStatesFromUnknown(args.preset_states ?? (candidatePresets ? [] : undefined)),
+        candidate_presets: candidatePresets,
         required_roles: sceneRolesFromUnknown(args.required_roles),
         ...(args.candidate_limit !== undefined ? { candidate_limit: Number(args.candidate_limit) } : {}),
       }, options),
@@ -653,14 +1061,27 @@ export function executeBrushPackProfileAction(
     if (typeof row.probe_operation_id === 'string' && row.probe_operation_id.trim()) {
       const receipt = readBrushProbeReceipt(row.probe_operation_id.trim(), options);
       if (!receipt) throw new Error(`brush_pack_probe_receipt_not_found:${row.probe_operation_id}`);
+      if (args.brush_pack_id !== undefined && args.brush_pack_id !== receipt.brush_pack_id)
+        throw new Error('brush_profile_receipt_conflict:brush_pack_id');
+      for (const field of ['brush_pack_id', 'installed_inventory_id', 'probe_inventory_id', 'receipt_state', 'preset_name', 'occurrence_index', 'backend', 'runtime_revision', 'bridge_revision'] as const) {
+        if (row[field] !== undefined && row[field] !== receipt[field]) throw new Error(`brush_profile_receipt_conflict:${field}`);
+      }
+      if (row.effective_settings !== undefined && stableJson(row.effective_settings) !== stableJson(receipt.effective_settings)
+        || row.evidence !== undefined && stableJson(row.evidence) !== stableJson(receipt.evidence))
+        throw new Error('brush_profile_receipt_conflict:settings_or_evidence');
       const classification = { ...row };
       delete classification.probe_operation_id;
+      delete classification.brush_pack_id;
+      delete classification.installed_inventory_id;
       return {
         ok: true,
         action,
         profile: recordMediaBrushProfile({
           ...classification,
           brush_pack_id: receipt.brush_pack_id,
+          installed_inventory_id: receipt.installed_inventory_id,
+          probe_inventory_id: receipt.probe_inventory_id,
+          receipt_state: receipt.receipt_state,
           preset_name: receipt.preset_name,
           occurrence_index: receipt.occurrence_index,
           effective_settings: receipt.effective_settings,
@@ -671,11 +1092,7 @@ export function executeBrushPackProfileAction(
         } as unknown as MediaBrushProfileInput, options),
       };
     }
-    return {
-      ok: true,
-      action,
-      profile: recordMediaBrushProfile(profile as unknown as MediaBrushProfileInput, options),
-    };
+    throw new Error('brush_pack_profile record_media requires probe_operation_id');
   }
   if (action === 'record_stamp') {
     const profile = args.profile;
@@ -686,6 +1103,15 @@ export function executeBrushPackProfileAction(
     }
     const receipt = readBrushProbeReceipt(row.probe_operation_id.trim(), options);
     if (!receipt) throw new Error(`brush_pack_probe_receipt_not_found:${row.probe_operation_id}`);
+    if (args.brush_pack_id !== undefined && args.brush_pack_id !== receipt.brush_pack_id)
+      throw new Error('brush_profile_receipt_conflict:brush_pack_id');
+    if (!receipt.brush_pack_id || receipt.installed_inventory_id) throw new Error('brush_pack_stamp_profile_requires_imported_pack');
+    for (const field of ['brush_pack_id', 'installed_inventory_id', 'probe_inventory_id', 'receipt_state', 'preset_name', 'occurrence_index', 'backend', 'runtime_revision', 'bridge_revision'] as const) {
+      if (row[field] !== undefined && row[field] !== receipt[field]) throw new Error(`brush_profile_receipt_conflict:${field}`);
+    }
+    if (row.effective_settings !== undefined && stableJson(row.effective_settings) !== stableJson(receipt.effective_settings)
+      || row.evidence !== undefined && stableJson(row.evidence) !== stableJson(receipt.evidence))
+      throw new Error('brush_profile_receipt_conflict:settings_or_evidence');
     const classification = { ...row };
     delete classification.probe_operation_id;
     return {
@@ -694,6 +1120,8 @@ export function executeBrushPackProfileAction(
       profile: recordStampMotifProfile({
         ...classification,
         brush_pack_id: receipt.brush_pack_id,
+        probe_inventory_id: receipt.probe_inventory_id,
+        receipt_state: receipt.receipt_state,
         preset_name: receipt.preset_name,
         occurrence_index: receipt.occurrence_index,
         effective_settings: receipt.effective_settings,
@@ -705,14 +1133,14 @@ export function executeBrushPackProfileAction(
     };
   }
   if (action === 'build_preflight') {
-    if (typeof args.brush_pack_id !== 'string' || !args.brush_pack_id.trim()) throw new Error('brush_pack_profile build_preflight requires brush_pack_id');
-    const inventoryTotal = Number(args.inventory_total);
+    const resolvedSource = source();
+    const inventoryTotal = Number(args.inventory_total ?? options.installedInventory?.presets.length);
     if (!Number.isSafeInteger(inventoryTotal) || inventoryTotal < 1) throw new Error('brush_pack_profile build_preflight requires positive inventory_total');
     return {
       ok: true,
       action,
       ...buildBrushPreflightFromProfiles({
-        brush_pack_id: args.brush_pack_id.trim(),
+        ...resolvedSource,
         inventory_total: inventoryTotal,
         preset_states: presetStatesFromUnknown(args.preset_states),
         required_roles: sceneRolesFromUnknown(args.required_roles),

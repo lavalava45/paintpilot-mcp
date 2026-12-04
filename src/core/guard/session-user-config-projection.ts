@@ -28,6 +28,10 @@ export function resolveSessionUserConfig(state, documentId) {
   const documentState = validDocumentId ? state.documents?.[String(validDocumentId)] : undefined;
   const activeRunPaintingProfile = documentState?.process_dir && ART_RUN_PAINTING_PROFILES.has(documentState.painting_profile)
     ? documentState.painting_profile : null;
+  const runProfileSelection = documentState?.painting_profile_selection ?? 'auto';
+  const activeRunProfileLocked = !activeRunPaintingProfile ? null
+    : runProfileSelection === 'auto' ? false
+      : ART_RUN_PAINTING_PROFILES.has(runProfileSelection) ? true : null;
   if (documentState?.commentary_mode !== undefined) {
     const stickyMode = textOrUndefined(documentState.commentary_mode)?.toLowerCase();
     if (stickyMode && ART_RUN_COMMENTARY_MODES.has(stickyMode)) {
@@ -58,6 +62,12 @@ export function resolveSessionUserConfig(state, documentId) {
     sources,
     warnings,
     active_run_painting_profile: activeRunPaintingProfile,
+    active_run_profile_status: documentState?.process_dir
+      ? activeRunPaintingProfile ? 'bound' : 'unverified' : 'none',
+    active_run_profile_locked: activeRunProfileLocked,
+    active_run_document_witness: documentState?.document_instance?.identity_pending ? null
+      : (documentState?.document_instance?.confirmed_host_witness
+        ?? documentState?.document_instance?.host_witness)?.token ?? null,
     painting_profile_applies_to: 'next_art_run',
     document_id: validDocumentId ?? null,
     updated_at: normalized.config.updated_at ?? null,

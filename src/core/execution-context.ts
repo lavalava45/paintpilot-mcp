@@ -7,10 +7,16 @@ export interface ToolExecutionContext {
   cosStopCallToken?: string;
   /** Host-proven conversation identity; never supplied in model tool arguments. */
   reviewContextId?: string;
+  /** Host-proven native turn, distinct from the conversation and model visibility. */
+  reviewContextGeneration?: string;
+  /** Exact image hashes from locally completed host responses, not model receipt. */
+  reviewHostPublishedSha256?: string[];
   /** Absolute epoch deadline supplied by the controller/daemon. */
   deadlineAt?: number;
   /** Guard-owned logical operation id; absent for raw/direct MCP execution. */
   guardOperationId?: string;
+  /** Server-owned per-operation Stop check, inherited by physical child commands. */
+  assertGuardMutationAllowed?: () => void;
   /**
    * Stable idempotency identity for the currently executing physical/nested
    * Photoshop command. Guard operations may contain multiple VisualMicroPlan
@@ -27,6 +33,10 @@ export function withToolExecutionContext<T>(context: ToolExecutionContext, run: 
 
 export function currentToolExecutionContext(): ToolExecutionContext | undefined {
   return storage.getStore();
+}
+
+export function reviewContextScopeId(contextId?: string, generation?: string): string | undefined {
+  return contextId && generation ? JSON.stringify([contextId, generation]) : undefined;
 }
 
 /**

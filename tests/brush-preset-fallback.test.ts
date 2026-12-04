@@ -35,7 +35,8 @@ describe('verified brush fallback is selection-only', () => {
       requires_replan: true,
       safe_generic_brush_replan: {
         only_if_exact_preset_not_required: true,
-        method_id: 'hard-brush-line',
+        artistic_suitability: 'unverified',
+        retain_style_debt_if_no_suitable_method: true,
         preparation_tool: 'photoshop_set_brush',
         painting_tool: 'photoshop_paint_strokes',
         preset_selection_required: false,
@@ -54,8 +55,9 @@ describe('verified brush fallback is selection-only', () => {
     expect(body(result)).toMatchObject({ code: 'brush_setter_unverified', details: {
       requested_preset: 'Hard Round', effective_preset: null,
       requires_replan: true,
-      safe_generic_brush_replan: { method_id: 'hard-brush-line', preset_selection_required: false },
+      safe_generic_brush_replan: { artistic_suitability: 'unverified', preset_selection_required: false },
     } });
+    expect(body(result).details.safe_generic_brush_replan).not.toHaveProperty('method_id');
   });
 
   it('rejects more than three fallback names without touching Photoshop', async () => {

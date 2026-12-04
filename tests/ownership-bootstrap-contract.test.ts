@@ -61,6 +61,16 @@ describe('one-component semantic owner bootstrap in both profiles', () => {
     expect(normalizeSceneOwnershipPlan(result.pass.scene_ownership_plan).objects?.[0].subject_kind)
       .toBe('single-component');
   });
+  it('resolves an omitted target from the single new producer without changing gradient parameters', () => {
+    const authored = fresh();
+    delete (authored.actions[1]!.args as Record<string, unknown>).layer_id;
+    const before = structuredClone(authored);
+    const result = compileMinimalOwnerBootstrap(authored);
+    expect(result.derived).toBe(true);
+    expect((result.pass.actions as any[])[1].args).toEqual({ ...authored.actions[1]!.args, layer_id: '$steps.make.details.layerId' });
+    expect(authored).toEqual(before);
+    expect(compileMinimalOwnerBootstrap(result.pass).pass).toEqual(result.pass);
+  });
 
   it('extends an existing plan without reassigning or renaming historical owners', () => {
     const first = compileMinimalOwnerBootstrap(fresh()).pass.scene_ownership_plan;
@@ -139,5 +149,12 @@ describe('one-component semantic owner bootstrap in both profiles', () => {
     expect(result.diagnostics.map(item => item.code)).toContain('intent_single_component_plan_compiled');
     const plan = normalizeSceneOwnershipPlan(result.next_pass.scene_ownership_plan);
     expect(plan.units[0]?.owner_id).toBe('field-background');
+    const omittedName = structuredClone(parsed);
+    delete (omittedName.actions![0].args as any).name;
+    const repaired = compilePaintingIntentToNextPass(omittedName, {
+      compactPassContext: () => ({ painting_profile: 'simple_graphic', logical_layer_owners: [] }),
+    });
+    expect(repaired.next_pass.scene_ownership_plan).toEqual(result.next_pass.scene_ownership_plan);
+    expect((repaired.next_pass.actions as any[])[0].args.name).toBe('Field');
   });
 });

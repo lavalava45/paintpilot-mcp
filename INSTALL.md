@@ -26,7 +26,7 @@ On the GitHub repository page, choose **Code → HTTPS** and copy the repository
 URL, then run:
 
 ```bash
-git clone <repository-url>
+git clone <repository-url> photoshop-mcp-digital-painting
 cd photoshop-mcp-digital-painting
 ```
 
@@ -126,6 +126,25 @@ For local development, distinguish **schema refresh** from **process restart**:
 - Do not use old restart-helper scripts for this workflow.
 - If `uxp-plugin/main.js` changed, use **Reload** for Photoshop MCP UXP Bridge in Adobe UXP
   Developer Tool. If `manifest.json` changed, use **Unload → Load** instead.
+
+### Stop and safe maintenance
+
+Stock COS requires no modified host or signed Stop integration. Its chat Stop
+button is not guaranteed to cancel an in-flight Photoshop command. If an MCP
+host delivers request cancellation, PaintPilot prevents further dispatch from
+that request; an already dispatched mutation still requires reconciliation.
+In Painting Mode, `photoshop_guard_request_stop` stops further mutations of
+one known Guard execution (`operation_id`), not an entire Art Run or another
+chat's future requests. Photoshop Tools mode does not provide the artistic
+Guard operation lifecycle. Neither mechanism undoes Photoshop History.
+
+Before updating a live painting session, have the owning artist finish or
+reconcile its bounded execution, record a truthful checkpoint, and pause
+submission of further requests (including any host Goal/Loop continuation).
+Confirm no pending or uncertain execution and obtain explicit authorization
+for maintenance. Do not declare an unfinished Art Run complete merely to
+restart the MCP server. Preserve the PSD, exact-frame evidence and journals;
+never retry an uncertain mutation.
 
 ### 5a. Load the Photoshop UXP companion
 

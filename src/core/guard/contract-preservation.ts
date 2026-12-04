@@ -56,7 +56,7 @@ const groups: Record<PreservationSurface, readonly PolicyGroup[]> = {
     ] },
     { disposition: 'translated', contract: 'Artistic shorthand is resolved through typed action, owner, material and safety contracts.', fields: [
       'action', 'target_owner_id', 'material_role', 'preferred_brush_role',
-      'preserve', 'actions',
+      'preserve', 'actions', 'edges',
     ] },
     { disposition: 'durable', contract: 'Identical scene/model contracts are checked and retained or extended.', fields: [
       'component_scope', 'scene_ownership_plan', 'scene_geometry_model',
@@ -202,6 +202,25 @@ export function criticalPreservationFailures(
   if (typeof source.action_class === 'string' && operation.tool === 'photoshop_execute_visual_microplan'
     && source.action_class !== args.action_class)
     missing('action_class', 'VisualMicroPlan action class differs from the authored action');
+  if (operation.tool === 'photoshop_execute_visual_microplan') {
+    const steps = Array.isArray(args.steps) ? args.steps.map(record).filter(Boolean) : [];
+    const sourceSteps = Array.isArray(source.actions) ? source.actions.map(record).filter(Boolean) : [];
+    for (const action of sourceSteps) {
+      if (!action || !arr(action.edge_boundary_ids).length) continue;
+      const delivered = steps.find(step => step?.id === action.id);
+      // A deferred suffix may not be part of this operation. When the step
+      // is present its edge binding must survive exactly.
+      if (delivered && arr(action.edge_boundary_ids).some(id => !arr(delivered.edge_boundary_ids).includes(id)))
+        missing('actions', 'edge_boundary_ids were lost from executable step ' + String(action.id));
+    }
+    for (const field of ['protected_layer_ids', 'replace_protected_layer_ids'] as const) {
+      if (!Array.isArray(source[field])) continue;
+      const expected = source[field] as unknown[];
+      const actual = Array.isArray(args[field]) ? args[field] as unknown[] : [];
+      if (expected.length !== actual.length || expected.some(id => !actual.includes(id)))
+        missing(field, 'explicit layer protection/exception changed during compilation');
+    }
+  }
   // Do not claim direct deletion/other tools execute a microplan ROLLBACK:
   // those native tools retain their own independent authorization barriers.
   return errors;

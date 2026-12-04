@@ -1,6 +1,6 @@
 # Painting Work Details and Acceptance
 
-Last updated: 2026-10-11
+Last updated: 2026-12-04
 
 **Reference for a selected task, not another priority queue.** Start with the
 [short roadmap](PAINTING-ROADMAP.md), then read only the relevant section here.
@@ -9,6 +9,26 @@ Open requirements and conditional gates have been moved here without claiming ne
 Implementation history is in [CHANGELOG](../CHANGELOG.md); evidence status is in the
 [acceptance matrix](roadmap-final-acceptance-matrix.md). A source pass, a live execution pass
 and independent artistic acceptance are distinct.
+
+**Owner decision 2026-12-04 — operational queue, not mandatory artistic qualification.**
+The current Roadmap defines the active engineering tasks. The historical live-art,
+multi-scene, blind-human, comparison and individual method acceptance scenarios in
+this document are retained as diagnostic/reference material, not prerequisites to
+ordinary painting, engineering closure or the next improvement. This supersedes
+older wording here that would otherwise require routine separate live artistic
+acceptance before continuing development (including E.26, S1–S4, E.7g and
+P1-B). When the owner or artist observes a real problem, use the relevant retained
+scenario to diagnose it and reopen only the affected task. Do not claim those
+unperformed checks passed, or infer general artistic quality from offline tests.
+Keep concrete implementation dependencies (e.g. a brush method needs working
+brush execution), exact runtime evidence requirements and existing execution guards.
+Technical safety, document/layer identity, Stop, recovery/no-replay, History/PSD
+integrity, explicit user constraints and finite public-release gates remain mandatory.
+Agents perform necessary targeted technical checks; the owner need not run a
+separate artistic test suite. Human calibration remains necessary before granting
+calibration-dependent critic authority or making such a claim. The original
+pre-change documents are preserved verbatim at
+`_local-archives/roadmap-operational-queue-20261204/`.
 
 | Main outcome | Detailed requirements |
 | --- | --- |
@@ -24,12 +44,232 @@ E.8a is maintenance-only. Goal/Loop, local warp, broader transactions, brush pro
 video, release, portability and exploration keep their existing conditional/deferred scope.
 Do not change user settings, run live painting or alter an active artwork merely to close docs.
 
+## P0 — Canonical painting layer contract
+
+<a id="honest-execution-intent"></a>
+
+### P0 — Honest execution & authored-intent preservation (owner decision 2026-12-04)
+
+**Product promise:** "correct the coat, preserve the background." The artist
+should be able to trust the semantic owner/target binding, protection, and
+reported outcome without knowing internal compiler or UXP details. An audit
+reported a failed native layer selection with layer 9 active and layer 17
+requested, followed by a report containing the planned target. Treat that
+report as a reproduction lead, not proof that the defect still exists in the
+current dirty tree. Current source already contains verified layer-selection
+helpers, descriptor error checks and focused layer 9/17, protected-target and
+action-consolidation regressions. Coordinate with the active audit work;
+inspect and reuse those fixes, and do not count an existing test twice.
+
+**H1 — Truthful native execution (P0 safety).** Distinguish authored target,
+resolved target, independently observed active target at mutation, applied
+pixel effect and committed History outcome. A planned layer ID is not an
+observed execution receipt. A native select error, silent no-op, foreign layer,
+document drift or unavailable required target evidence must not permit a
+dependent fill/stroke/dab/clear. Validate the existing native target and result
+checks at the real mutation boundary, including target changes between steps.
+For an execution failure after mutation starts, use existing atomic rollback
+and reconciliation; only verified rollback may be described as restored.
+Unknown execution or commit/rollback remains uncertain and non-replayable.
+Return the precise failing operation/step and cause through existing public
+outcome fields; do not publish successful painted-region counts, history or
+confirmed targets from the authored plan alone. Preserve the original error
+and actual partial evidence; never conflate technical completion with
+artistic improvement. No new public schema is required unless a concrete
+missing distinction cannot be represented by existing fields.
+
+**H2 — Preserve authored artistic intent (P0 correctness / P1 optimization).**
+The compiler may derive unambiguous omitted technical facts from durable
+authority, normalize equivalent representations and remove provably redundant
+preparation. It must not silently override explicitly authored action order,
+separate operations, meaningful edit/review/History boundaries, target owner,
+layer creation/separation, geometry, clip/replacement bounds, protection,
+brush/material/medium choice or explicit method exclusions. Treat separate
+operations as meaningful unless their equivalence and independence are proven
+under all applicable execution, protection, failure, recovery and review
+semantics. Do not merge merely because tool names or target IDs agree. If a
+requested separate layer or other authored value conflicts with durable
+authority or safety, return the existing actionable refusal rather than
+discarding the artistic choice. Safe compatible batching is still allowed
+when it preserves these semantics; no blanket prohibition on optimization.
+
+**H3 — One durable user-level contract regression, not another test campaign.**
+Use the existing integration harness with real production compiler/Guard,
+tool registry, native UXP handler and result/journal projection as far as
+practical. Simulate only the native Photoshop boundary and independently
+track per-layer pixels or mutation effects, active layer and History; do not
+assert a returned layer ID alone. If an existing harness cannot cross a
+boundary, use a small linked integration fixture and state that limitation.
+Exercise both Simple and Nontrivial with the same brief-relative ownership
+contract, without introducing special-case coat semantics in production.
+
+- Positive: begin on protected background layer 9, select coat layer 17,
+  perform a bounded authorized edit, verify changed coat content and unchanged
+  background, actual native target, committed History and corresponding public
+  result/durable owner evidence. Preserve explicit bounds and separate-layer
+  decisions; verify normal Undo/recovery as applicable.
+- Negative: same authored pass, native select error and silent no-op (active
+  layer remains 9). No dependent paint/clear, no successful mutation or
+  fabricated target/History evidence, background untouched, public reason
+  identifies the actual failure. Include the existing relevant drift/partial
+  failure controls: verified abort restores state; unconfirmed finalization
+  stays uncertain with no replay. Never simulate success in the result layer.
+- Intent controls: different clip/replacement bounds, explicit distinct
+  action/layer intent and protected-layer restrictions survive both compiler
+  routes and the executed payload. An omitted unambiguous field and a truly
+  equivalent safe consolidation remain admissible. Reuse existing focused
+  regressions for individual branches; add only coverage missing from the
+  user-level contract.
+
+First inspect the active audit diff and actual test harness; close already
+covered findings with their evidence rather than repeat fixes. Confirm the
+remaining cross-boundary gaps with fail-first regression where possible,
+run the owning tests and type checks, and use normal technical/deployment
+verification. Record exact scope and limitations in CHANGELOG. A simulated
+native boundary does not prove actual Photoshop pixels; use a targeted
+disposable native technical check only when needed to establish a critical
+safety invariant. No new compulsory artistic qualification, separate owner
+test series, runtime call or weakening of existing safeguards. Keep this
+contract as a maintained regression even if compiler internals change.
+
+### Existing canonical layer resolver
+
+The first IR slice is deliberately limited to layer ownership, physical layer
+creation/continuation/reconstruction and rollback assessment. The semantic
+registry and receipt-based ownership bootstrap remain the authorities for owner
+selection and document incarnation. `layer-contract-fields.ts` resolves the
+selected lifecycle into a typed binding and projects it into the two layer
+declarations and executable target positions. It is not an admission decision.
+
+| Fact | Resolution order / invariant |
+| --- | --- |
+| Semantic owner, existing physical ID | Selected method/component or durable owner record; explicit conflicting IDs are rejected, never silently replaced. |
+| New physical name | Explicit logical or producer name; both must agree after trimming. Otherwise the construction part role or deterministic request name supplies the fallback. |
+| Physical target | Exact durable numeric ID, or deferred reference to the unique creation step; never a guessed numeric ID. |
+| Rollback assessment | Normalize and reconcile explicit declarations first, then durable owner evidence, then the existing method/lifecycle default where applicable. A new assessment still needs the ordinary separation contract. |
+| Artistic metadata | Preserve authored fields, retain method-specific defaults and independent review; do not synthesize artistic scope from physical layer identity. |
+
+The narrow resolver is pure and exposes name/rollback provenance internally.
+Existing preflight repairs, owner bootstrap and microplan compilation reuse
+its target/name primitives; semantic execution also projects the selected
+continuation through the same resolver and remains the owner-selection
+boundary. The shared owner index removes duplicate durable IDs from the
+unique binding map, rather than choosing the last entry. New-layer bootstrap
+may derive a missing target from its unique atomic producer, but prior-receipt
+recovery still requires an explicit physical pin. Computed defaults cannot
+leak an existing layer ID into a create lifecycle. Repeated validation at boundaries is intentionally
+idempotent. Historical-layer correction/migration, provisional ownership,
+protection, Stop, checkpoint and review authority remain separate Guard checks.
+No new public fields or additional model calls are required.
+
+Next-slice candidates (not accepted defects merely by inspection): compare
+method/material classification between semantic and compact compilation;
+geometry model IDs/revisions and region bounds between construction,
+geometry-preflight and microplan; review scope and evidence requirements between
+planning and final validation. Reproduce a concrete contradiction before
+extending the IR; do not collapse artistic choices or independent validators.
+Live cat replay and useful-painting-progress acceptance remain pending.
+
+### Review/probe activation boundary
+
+Same-document recovery reproduces the actual retained whole-frame capture
+specification, not the interrupted pass's planned preview. Older reconciled
+frames may recover their specification from the exact linked successful
+preview record. A missing/conflicting link remains quarantined. The final
+live comparison must still match the current frame's SHA-256, with native
+document and owner checks; an earlier accepted frame is not a substitute.
+Live acceptance for the cat portrait: verify the retained 1400 px recovery
+capture after reconnecting without replaying the partially executed pass.
+
+Exact delivery scope includes both conversation and proven native-turn
+generation; absence is not a wildcard. COS transport publication hashes are
+bound to the individual call and do not prove model visibility. Validate
+redelivery and independent closure of a valid previous observation with no
+mutation replay. Brush-probe operation identity is distinct from inventory
+freshness and the native completion receipt. Admission is durable before
+dispatch; unresolved operations cannot advance their attempt. Recovered
+completion without original post-execution inventory evidence is diagnostic
+only. Installed and imported media profiles, imported stamp profiles, and
+their persisted preflight references must all match the same freshly observed
+complete native catalog, runtime witness, source attribution, settings,
+materialized preview digest, and completed probe journal/receipt. A pack ID
+is attribution, not a catalog witness. The shared evidence verifier rejects
+legacy profiles without these bindings; the source files remain available
+for diagnostics but must not be promoted by filling in missing metadata.
+Revalidate profile-derived preflight at admission and under the execution
+lease before dispatch (including prepared asynchronous jobs). Do not restamp
+an old preflight with a new runtime witness. Manual non-profile brush roles
+remain distinct; exclusive packs require verified profiles.
+
+**Activation/migration procedure (operator-owned; completed for the current
+installation on 2026-12-04; see CHANGELOG).** The current migration attestation
+and original evidence must be preserved. This procedure describes the gate
+for other installations or a demonstrated new migration requirement, not a
+reason to repeat completed admission. Current live probe admission has
+advanced to `brush_probe_baseline_unverified` before native dispatch; native
+identity, restoration and real pixel/profile acceptance remain open.
+Before a separately authorized deployment, stop the old profiling route at a
+safe boundary, retain/back up the brush record directory and native receipt
+journal together, and reconcile all legacy in-flight or uncertain probes
+under their original command IDs. A missing or expired receipt is not proof
+of non-execution. Do not clear journals, rename commands, or create a fresh
+record directory to evade uncertainty. Resolve any corrupt or unproven
+records from independent evidence before enabling the new route. The operator
+may then create `probe-migration.v1.json` in the configured brush-pack record
+directory with `protocol: "photoshop.brush_probe.migration.v1"`,
+`disposition: "legacy-reconciled"` (or `"fresh-installation"` only for a
+genuinely new installation), and `unresolved_legacy_probes: false`.
+This attestation cannot be authored by the profiling tool; the runtime also
+refuses observable unresolved legacy native receipts. The migration admission
+predicate also excludes those receipts (including terminal `failed` and
+unverified completion) from TTL and capacity pruning, including startup.
+New command admission reserves one slot using only evictable terminal receipts;
+if protected records exhaust capacity, admission fails closed rather than
+erasing evidence. Recovery of an existing command needs no new slot. Preserve
+original receipts until independently verified reconciliation; an attestation
+alone does not delete or override unresolved evidence. Keep the activation
+record and operation journals together for the lifetime of the installation.
+Legacy profiles need fresh verified probes, not schema-only conversion.
+Do not use a new attempt to resolve an unknown previous execution.
+
+On an authorized disposable document, verify actual UXP preset identity,
+pixel effect, cleanup, restored state, imported and installed profile
+round-trips, stale rejection after catalog/runtime change, and exact review
+redelivery without mutation replay. The catalog witness covers the observed
+ordered names and runtime incarnation; the native API does not certify
+opaque same-name preset-content replacements that leave those observations
+unchanged. Investigate that boundary and native brush readback at acceptance;
+do not claim native asset-content identity from the catalog hash. No automatic
+replay or live artwork intervention.
+
+Probe source contract: require a uniquely named, independently observed
+original Brush Tool preset before admission; capture original document
+incarnation, active layers, selection bounds, foreground and raw options.
+Close only the disposable sheet and verify the restored baseline. Compare
+native-resolution transparent target alpha and composite RGB separately.
+The cleanup path attempts restoration even when close fails or cannot be
+verified, without retrying the close. It can reselect the original document
+only when the currently active disposable document and original incarnation
+are both independently matched. Unrelated active documents are not touched.
+A failed cleanup remains a failed probe even if restoration succeeds.
+Native pixel readback captures its result inside the modal callback rather
+than assuming executeAsModal returns the callback value.
+Completed but blank, hidden, unavailable, or identity-losing samples remain
+diagnostic; they cannot authorize profile records or preflight. A small
+positive effect is sufficient technical evidence, not artistic approval.
+Legacy receipts without the new evidence require fresh verified probes.
+All of these restoration/readback mechanisms still require native acceptance.
+
 <a id="e26"></a>
 
-## P0-E.26 — Autonomous painting continuation across the host turn boundary
+## P0-E.26 — Autonomous Artistic Progress
 
-**Conditional on a user-authorized unattended Goal/Loop run; live acceptance remains open.**
-Ordinary painting does not depend on Goal/Loop being enabled. Do not change user preferences.
+**Scope expansion (2026-12-03):** autonomous progress within a model turn as
+well as across host turn boundaries. Optimize time to a faithful finished
+picture, not the number of tool calls, automatic turns or successful receipts.
+Only cross-turn scheduling is conditional on user-authorized Goal/Loop;
+ordinary painting must remain productive with Goal/Loop off. Do not change
+user preferences. Live acceptance remains open.
 
 **Ownership clarification (2026-10-15):** PaintPilot MCP now derives a single
 `paintpilot.whole-brief-completion.v1` signal from its existing current-frame,
@@ -49,21 +289,258 @@ fallback until a real enabled-Goal run demonstrates equivalent continuation,
 completion, user Stop and uncertain/no-replay recovery. No live acceptance or
 host patch removal is implied by the offline MCP tests.
 
-**Only remaining functional acceptance:**
-1. On the *actual running host/child*, with Goal deliberately enabled for
-   the test, carry an authenticated Guard continue_required/unfinished whole
-   brief across a model final response into the next bounded visual pass.
-2. A PSD save, local target acceptance, or technical receipt must not end an
-   unfinished artistic goal; repeated no-gain/rejection should change the
-   construction strategy or surface an actionable blocker, not retry forever.
-3. User STOP, true whole-brief completion, and uncertain/no-replay recovery
-   must terminate or defer correctly. No arbitrary time/pass quota and no
-   second host scheduler.
+### E.26a — Whole-brief completion (P0; existing source, acceptance open)
+
+Keep `whole_brief_completion` as the authoritative technical completion signal,
+bound to the current document incarnation, original brief and exact reviewed
+frame. Retained whole-brief reviews without an incarnation binding require
+an exact current-frame reevaluation, not another painting mutation. Review
+retention must not bind an old assessment to a replacement document.
+The artist makes the artistic judgment; Guard checks evidence and
+unresolved obligations, not whether a particular aesthetic is universally
+correct. A saved PSD, successful command, local acceptance or model final
+answer is not proof of completion. A changed brief or image requires the
+appropriate existing reevaluation. Accept with incomplete, locally successful,
+wrong-medium, uncertain and genuinely completed cases; never let a technical
+success override unmet user requirements. Preserve intentional stylization.
+
+### E.26b — Host continuation (P0; existing integration, live acceptance open)
+
+On the actual running COS/child, with Goal deliberately enabled by the user,
+carry authenticated `continue_required` and the current run identity across
+a model final response into the next substantive bounded pass. The host owns
+scheduling, not artistic evaluation; reuse the current generic host integration
+and verify compatibility before considering retirement of the old E.26
+fallback. Do not introduce another scheduler or automatically enable Goal/Loop.
+Verify normal mode, authorized Goal/Loop, rotation/context restoration,
+interruption, true completion, explicit Stop/Block, stale/foreign run evidence,
+and real blocked outcomes. Never schedule a duplicate mutation from a stale
+receipt or an ambiguous result. A model may stop normally even when work is
+unfinished; distinguish that from host interruption and technical inability.
+
+### E.26c — Self-recovery inside the turn (P0; audit existing paths first)
+
+For each actual rejection/recovery response, expose the smallest authoritative
+next action and its reason through existing compact continuation/correction
+contracts. Distinguish mechanically resolvable fields from choices requiring
+the painter's artistic intent. Reuse canonical pass bindings, preflight repair,
+review context, exact-frame delivery and operation receipts; do not create a
+parallel recovery subsystem. Resolve provably equivalent technical fields
+without making the model retype them; never silently change an owner, geometry,
+visual verdict, requested preset or artistic decision. If a safe next action
+is available, the artist should execute it rather than end with a progress
+report. When a fresh observation is required, obtain it without replaying
+painting. Unknown execution must use poll/reconcile and existing authority.
+Accept against the retained cat layer-name, review-binding and geometry
+rejections, unavailable-image delivery and unverified brush cases. Distinguish
+compiler defects, genuine safety refusals and correctable authored errors.
+Do not assume the running host exposes every source-implemented repair.
+
+### E.26d — No-gain and repetition detection (P0; qualify existing mechanisms)
+
+Audit existing continuation watch/silent-stall state, rejection fingerprints,
+visual-significance evidence, review debts and Art Director strategy-switch
+rules. Distinguish productive progress, justified subtle work, evidence-only
+recovery, repeated equivalent rejection and repeated visually ineffective
+actions. Preserve exact-frame and owner scope; technical receipt or pixel
+delta alone is not artistic gain. Reuse durable facts across saves and turns
+instead of repeating identical inventory/settings/review requests without new
+evidence. When the same obstacle persists, require a materially different
+diagnostic or artistic strategy, or surface the concrete external blocker.
+Do not impose a global time/pass quota, assume every subtle pass is wasted,
+or grant an uncalibrated automatic critic artistic blocking authority. Test
+repeated unchanged requests/frames, legitimate multi-pass glazing, new evidence
+that justifies retry, and progress despite a previous rejection.
+
+### E.26e — Artistic strategy adaptation (P1; existing Critic/Director path)
+
+Keep the retained original brief and unresolved whole-scene requirements
+available at each relevant correction/continuation boundary (E.7f). Use the
+existing Critic and Art Director to connect a visible deficit to a concrete
+next artistic action; preserve style, likeness, independent owners and already
+successful qualities. If a method repeatedly fails to produce the intended
+marks, try a bounded, meaningfully different, evidence-supported method that
+preserves the user's artistic intent (see Brush Execution & Artistic Fidelity).
+Geometry, gradients and texture may serve a legitimate local purpose but may
+not discharge a missing medium/form/likeness requirement by technical success.
+No rigid style-to-tool catalog, parallel critic or new mandatory model calls.
+Accept on actual before/after images for a useful strategy change, a legitimate
+subtle pass and a case with no viable alternative; retain unresolved artistic
+debt rather than falsely completing the work.
+
+### Shared continuation decision and acceptance
+
+Use the following decision categories as requirements for existing contracts,
+not a new public enum or independent state machine. First respect user Stop,
+authorization, document/owner identity and unresolved execution/review barriers.
+Then distinguish: confirmed whole-brief completion; actionable next artistic
+pass; correctable technical refusal; required observation/reconciliation;
+strategy change after no gain; genuine external blocker. Only a safe actionable
+case is eligible for ordinary continuation or authorized host scheduling.
+Surface a precise blocker when all admissible next actions depend on external
+input or capability; never interpret inability to progress as completion.
+
+The 2026-12-04 deployment includes the documented completion identity,
+typed recovery, incremental-gain and strategy identity fixes (CHANGELOG).
+Implement incrementally: verify E.26a/b on the currently supported host,
+then target reproduced E.26c/d defects and E.26e artistic failures using the
+smallest owning changes/tests. Reuse the existing E.8 live comparison and
+retained cat/first-city cases. Measure time to comparable artistic quality,
+useful visual passes, technical refusals, repeated reads, context/turn cost
+where observable, and user interventions. Compare equivalent brief, model,
+profile, runtime and evaluation conditions; record confounders. Do not add
+speculative telemetry or declare acceleration from raw tool counts. Require
+real images and independent artistic judgment, preserved style/likeness/layers,
+no unauthorized mutation or replay, correct Stop and completion, and fewer
+avoidable technical loops. Source/test success is not live artistic acceptance.
 
 **Do not** manufacture session evidence, trigger unattended runs, restart
 COS or enable Goal merely to close this item. Detailed host changes, tests
 and recorded historical failures are in CHANGELOG and the preserved
 pre-compaction roadmap snapshot.
+
+<a id="verified-simple-transfer"></a>
+
+## P1 — Verified Artistic Method Transfer to Simple
+
+**Owner decision (2026-12-03):** preserve the productive Simple workflow while
+selectively qualifying useful methods from Nontrivial. The profile names do
+not imply that Simple must draw only flat graphics. Both profiles already
+share substantial native tools, geometry, owner safety, Critic/Director and
+whole-brief completion; first audit existing common guidance and actual
+Simple behavior. Do not duplicate tools, prompts or contracts merely to call
+them a transfer. This is an acceptance queue, not a claim that the candidates
+are already proven in Simple or guaranteed to have no regressions.
+
+### S1 — Progressive form refinement (first)
+
+Candidate evidence: Task 23.D in the acceptance matrix records real Photoshop
+block-in/form-light/detail progression on document 1526, exact frame evidence
+and final layered PSD. The historical test also exercised a refinement refusal;
+that refusal is explicitly not the transferable method. Human progressive
+refinement acceptance under P1-B/Task 23 remains open. Reuse the already shared
+Recognition Block-In and large-form guidance: primary masses, major and
+secondary forms, edge hierarchy, material/light response, selective detail.
+At an existing visual review, choose the largest relevant unmet form problem
+instead of cosmetic polish. Preserve intentional flatness and the artist's
+ordering choices. Do not require `refinement_check`, new value or low-frequency
+certificates, stage resets, construction models, or an additional Director
+call just to proceed. Compare actual Simple work before/after the smallest
+necessary guidance change; if the current behavior already achieves the goal,
+close as qualification of existing behavior, not new implementation.
+
+### S2a — Tonal structure and light
+
+Candidate evidence: Task 23.D and Task 24a–24f real-paint acceptance include
+native form/light development and exact grayscale/value evidence. This is
+technical and observed-workflow evidence, not universal perceptual proof.
+For a visible volume, light or value-separation deficit, use existing color
+image review first; request existing grayscale/value analysis only when the
+artist needs it to choose a concrete correction. Reuse existing value/form
+and painterly mechanisms without inventing 3D geometry or light models.
+The existing Simple inline/explicit image review now offers optional form
+guidance, retained in compact responses: if texture suggests volume but major
+masses remain doubtful, analyze the exact current frame with
+`photoshop_analyze_value_structure` and inspect its low-frequency grayscale
+thumbnail. Choose one bounded shape/value correction (e.g. separate cheek
+from neck) rather than automatic texture accumulation. Skip the analysis when
+the color frame is sufficient or flatness is intended. No additional review
+debt or threshold is introduced.
+Verify a visible improvement in volume/readability relative to the brief,
+including an intentional-flat control. No obligatory value check, fixed
+tonal range, separate analysis cycle or new pass admission/finalization gate.
+
+### S2b — Independent optical layers
+
+Candidate evidence: acceptance matrix 15d.1/15d.2 documents real BEFORE/AFTER
+and native editable atmosphere veil, blend/opacity and gradient mask on
+document 73; human material/atmosphere gain (Task 15d.3) remains open. Use
+existing layers and masks when separating a glaze, illumination or atmosphere
+actually improves the result or independent editing. Preserve the original
+form, correct ownership, blend behavior and exact History/Undo; do not force
+an extra layer for every accent. Do not import compulsory `physical_role`,
+`opacity_role`, physical-stack certificates or depth/stage gates. Explicit
+existing ownership and native safety checks remain enforced. Accept a
+visible, brief-relevant gain and independent correction without affecting
+unrelated layers; do not assume a technically correct mask improves a picture.
+
+### S3 — Edge hierarchy without a new gate
+
+Candidate evidence: Task 23.D includes the form/edge/material progression;
+edge-specific artistic transfer has not been independently proven. Use the
+existing exact-frame observation/Critic to assess hard, soft and lost edges
+only when they matter to focus, material or shape. Diagnose uniform softness
+or hardness relative to user intent, not a universal contrast rule. A
+watercolor, intentional blur, graphic or flat style is a legitimate control.
+Test a bounded edge correction and independent judgment of the resulting
+image. Do not transfer the Nontrivial required softness certificate or add
+another review/barrier. Do not fabricate a finding or suppress a real one;
+existing shared findings and safety contracts retain their current semantics.
+The existing action consolidation preserves distinct edge IDs and authored
+clip/replacement bounds. Simple compiler regression covers adjacent hard/soft
+edges, order, owner protection and immutable input; compatible actions may
+still merge. This is technical preservation, not proof of artistic quality.
+
+### S2a — Smooth continuous color fields (method choice)
+
+The existing `continuous-color-field` method recommends the native linear
+`photoshop_paint_color_gradient` when a brief explicitly calls for smooth
+spatial color variation, such as a cool-to-warm poster background. Preserve
+brush-built fields when visible handwork is intended, and do not generalize
+this preference to faces, fabric or complex form modelling. Existing method
+selection, tool schemas, layer protection and Guard admission remain unchanged.
+
+### S4 — Verified brush/material selection (conditional)
+
+Do not treat historical Task 24 live brush execution as proof that current
+installed watercolor/fur preset identity and pixel effect are reliable.
+First close relevant A–C gates in Brush Execution & Artistic Fidelity. Then
+reuse real, current probe profiles and existing style/mark/material selection
+to recommend a small relevant set of brushes, respecting the user's medium.
+No mandatory global brush-role map, import, profile inventory scan or new
+preflight obligation for Simple. Preserve native settings/identity checks,
+exact requested presets, owner targeting and no-replay. Qualification must
+show real mark suitability and avoid re-probing unchanged verified brushes;
+if those capabilities remain blocked, leave S4 pending rather than promising
+or silently substituting an incompatible medium.
+
+### Common adoption gate — one candidate, one comparison
+
+1. Establish the actual current Simple baseline on a new disposable/art-test
+   document and explicitly selected `simple_graphic` Art Run. Verify effective
+   profile and matching running runtime; resumed Nontrivial runs are invalid
+   comparisons. Use an equivalent brief/reference and retain exact frames,
+   PSD, model/effort, elapsed time and existing execution/review evidence.
+2. Read historical live acceptance and relevant owning code/tests. Keep the
+   initial candidate set above; geometry/proportion/IK and compulsory
+   construction, physical stack, refinement/stage or global brush preflight
+   from Nontrivial are not approved transfers. Do not equate source/test pass
+   with real-art acceptance. If existing shared guidance suffices, verify it
+   without a patch; otherwise isolate the smallest relevant advisory change.
+3. No additional mandatory schema field, tool invocation, review frequency,
+   profile switch, blocking check or forced stage sequence. Do not weaken
+   shared document incarnation, Stop/Block, target/owner, protected pixels,
+   native identity, exact-frame review, History/Undo or uncertainty/no-replay.
+   Optional methods must remain optional and fail safely when unavailable.
+4. Compare baseline and candidate at equivalent time and at comparable
+   artistic quality, using actual images and independent human evaluation
+   where artistic judgment is required. Assess likeness/brief/style, form,
+   preserved qualities, layer editability, useful passes, technical refusals,
+   mandatory calls, model-context overhead and user interventions. Include
+   a positive existing Simple workflow and a style-specific negative control;
+   preserve the ability to complete the entire brief. Reuse E.8 metrics and
+   existing acceptance cases rather than build another measurement system.
+5. Promote only demonstrated artistic gain with no material deterioration
+   in useful throughput or completion reliability and no new mandatory
+   friction/safety regressions. Record results and limitations in CHANGELOG
+   and the owning acceptance matrix. If benefit is absent, ambiguous, or
+   overhead/regressions appear, retain existing Simple behavior and leave
+   the candidate unaccepted; do not bundle multiple unqualified changes.
+
+This plan authorizes documentation and targeted later qualification, not a
+live deployment, restart, change of active run/profile, or interference with
+the active artist or another developer's source work. Live experiments require
+an authorized safe boundary. Human acceptance gates in P1-B remain open.
 
 ## Immediate user-run acceptance after activation
 
@@ -528,6 +1005,53 @@ Use generic/custom compound declarations for arbitrary objects, without noun/ID 
 classification, named-style rules or a closed subject catalogue. A rationale or label
 alone is not proof that an inventory is complete or that pixels are actually separated.
 
+**Manual editability by design (owner decision 2026-12-04; P1, both profiles).**
+Refine the existing expected-edit criterion from a real user's Photoshop
+workflow: could the user select this visible part and independently move,
+resize, reshape, recolor, hide or mask it without selecting/repainting adjacent
+components? Prefer a distinct semantic owner and physical layer for meaningful
+focal parts with plausible independent corrections, rather than one broad
+owner merely because several parts form one object. A portrait nose should
+remain independently adjustable from the muzzle/face; individual eyes may
+need independent position and scale correction. These are illustrative
+examples, not anatomical templates or a mandatory subject-part catalogue.
+Keep inseparable accents, surface modeling and ordinary marks together where
+independent editing has little practical value. Preserve the existing small
+contextual-object exception and declared user constraints. Where supported,
+use descriptive layer names and coherent Photoshop groups so a user can
+select a whole part with its associated shading/details; do not merge or
+rasterize independent parts for organization. Preserve visual stack, masks,
+owner/target bindings and native History/Undo.
+
+First inspect existing prompt guidance, ownership planning and actual retained
+PSD/layer topology (including the Lusha portrait); do not infer missing
+separation from a composite image or assume a specific layer contains the
+nose without evidence. Prefer a concise improvement to the existing planning
+and editable-scope review guidance; reuse scope-change and final review
+checkpoints, and create distinct layers as needed in ordinary painting. Do
+not add a mandatory pre-paint decomposition interview, schema field, new
+blocking rule, review cadence, automatic segmentation or fixed layer count.
+Existing safety and legitimate scope-debt obligations remain in force. For
+already combined pixels, use the existing authorized extraction/reconstruction
+route; no relabeling, destructive splitting or modification of an active run
+merely to satisfy this acceptance task.
+
+**Acceptance:** compare equivalent layered portraits and another arbitrary
+compound subject on new explicitly selected runs, starting with Simple. On
+disposable copies of saved PSDs, verify that selecting the intended named
+layer/group allows a bounded independent position/scale edit (e.g. move the
+nose without moving the eyes or muzzle), recolor/mask where applicable, and
+exact restoration using native Undo. Check actual layer content, neighboring
+and protected components, associated shading, masks, owner topology and
+before/after appearance; expose any revealed underpainting/occlusion gaps
+rather than promise arbitrary lossless movement of overlapping raster parts.
+Evaluate the practical manual editing experience as well as artistic quality,
+layer organization, time to comparable result, useful passes and avoidable
+refusals. No extra mandatory technical round trips and no material throughput
+or safety regression. Qualify each profile independently; if finer splitting
+adds no practical benefit or degrades the workflow, retain the existing
+appropriate granularity. Record actual evidence in CHANGELOG/acceptance matrix.
+
 **2 — Bind executable work to that inventory.** Pin each structural action/region
 group or construction part to its declared component and actual owner/layer through
 the existing compiler/executor. Different independently editable components cannot
@@ -660,6 +1184,94 @@ gates remain mandatory. The public offline roof/background/cloud scenarios check
 this control flow with a stub executor; only authorized live pixels establish
 quality. Verify brush readback after selecting the tool before the preset, plus
 the matching source/runtime bridge revision; an unreadable preset remains unknown.
+
+<a id="e8f"></a>
+
+#### E.8f — Eliminate zero-value repeats (P0 developer task, 2026-12-04)
+
+**Outcome:** more useful artistic work per unit of time, with unchanged artistic
+intent and Guard authority. Coordinate with the ongoing compiler/native audit
+and H1–H3 above. Before editing, inspect AGENTS.md, authorization, current dirty
+tree, the exact production paths and existing owning regressions. Preserve
+parallel changes. The three findings below are reproduction leads, not a claim
+that all three defects remain in the current source. Finish only verified gaps.
+
+**R1 — One protection decision.** In `src/core/guard/next-pass-compiler.ts`,
+trace `resolveProtectionSet` and final projection of `protected_layer_ids` and
+`replace_protected_layer_ids`, including later contract-field spreads and both
+compiler routes. For a valid authored `replace`/`erase` with an exact current
+owner/physical target, derive the protection set and any authorized exception
+from one canonical decision, consistent with existing Guard semantics. The
+exception must be an exact authorized subset, not a blanket unprotect; do not
+invent replacement authorization, discard explicit restrictions, or silently
+resolve incompatible authored constraints. Cover both profiles, protected and
+unprotected targets, foreign/ambiguous/stale targets, invalid exceptions and
+unchanged protected siblings. A valid request must not be returned merely to
+repeat a target or protection fact already supplied. Reuse the H1–H3 regression
+and existing compiler-audit fixtures where they cover this contract.
+
+**R2 — Lossless action consolidation.** Audit `consolidateCompatibleActions`
+and `compact-edge-bindings.ts`. Preserve authored actions separately whenever
+`edge_boundary_ids`, nested clip/replacement/geometry constraints, order,
+ownership, History/review or failure semantics differ. Compatible actions may
+still merge when equivalence is established. Compare original immutable input
+before copying; preserve independent output ownership. Current source already
+compares edge IDs and stable arguments and copies only newly appended geometry
+on merge; existing focused tests cover differing edge IDs and copy isolation.
+Check that the final compiler/Guard payload retains all required bindings; add
+only missing controls for nested constraints and compatible merges. Do not
+rewrite this implementation or restore unnecessary deep copies.
+
+**R3 — One verified native selection per required target boundary.** Audit
+`uxp-plugin/main.js` `paintRegions` and `selectVerifiedPaintLayerModal`. Current
+source already shares one verified select per region between fill and outline;
+`tests/uxp-paint-opacity.test.ts` includes selection-count and fail-closed
+controls. Confirm coverage and preserve the fix. Eliminate only redundant
+same-target selections within one modal operation where no intervening action
+can change document, target, channel or other required state. Rebuild clear has
+its own required selection; do not remove a necessary selection/readback for
+other modes or carry old confirmation across passes. Preserve document
+incarnation and exact target checks at mutation, descriptor errors, rollback,
+uncertain commit/no-replay, Stop and original-layer restoration. Use the
+reported 32 same-layer outline regions as a bounded count fixture if not
+already covered; the proposed 31 avoided calls is a hypothesis to verify against
+the actual baseline, not a measured speedup. Count native layer-select calls
+separately from total `batchPlay`, including required clear/restore operations.
+
+**R4 — Resolve before re-asking.** Audit existing compiler, preflight-repair,
+compact continuation and correction-response paths at reproduced rejections.
+Before requesting a field from the model, consult original authored intent and
+the existing request-local durable facts. Reuse a supplied value or infer an
+omitted technical binding only when it is unique, current, belongs to the same
+document incarnation and operation/owner authority, and independently passes
+the existing checks. Example: one exact current physical layer for an explicitly
+named owner. Never overwrite an explicit conflicting field, guess an artistic
+choice, adopt a foreign owner or infer authority from a stale layer ID. Missing,
+deleted, multiple or changed targets and conflicting lifecycle intentions
+(continue versus create-new) require an actionable refusal/question when the
+answer changes the action. Pending review, Stop and uncertain operations retain
+their existing barriers. Do not introduce a second resolver/state owner,
+additional mandatory reads, a new Guard or an extra model call. Reuse E.26c/d
+and AUD-08; extend only a demonstrated gap. Return all genuinely necessary
+corrections together through the existing response contract where possible.
+
+**Verification and closure:** use the same reproducible valid and invalid
+requests before/after (retained baseline, existing fixture or trace). Record
+separately (1) model-visible requests to repeat an already supplied or uniquely
+resolvable technical field, target zero for covered valid R1/R2/R4 cases, and
+(2) native `batchPlay` calls per pass and layer selections, with fewer redundant
+calls for R3 and unchanged required calls. Count a real ambiguity or mandatory
+review as necessary, not a wasted retry. Use existing trace data and focused
+test spies; no new persistent instrumentation or artificial timing campaign.
+Report measured counts, baseline/runtime identity and evidence limits; call
+counts alone do not establish wall-clock or artistic gain. Include positive
+and negative controls for both profiles as applicable, actual mutation target,
+protected content, action order/bindings, History and failure/no-replay. Run
+the directly affected owning tests and type checks; add only missing regression
+coverage. Record existing versus newly implemented fixes and actual technical/
+deployment evidence in CHANGELOG, close covered cases without reimplementing
+them, and identify any specific remaining blocker. No unrequested restart,
+active-artwork mutation, weakened Guard or compulsory owner-led live-art suite.
 
 <a id="e8a"></a>
 
@@ -964,10 +1576,15 @@ measured cost. A generic ONNX/detector/face-mesh runtime is not an automatic nex
 
 ## Validation policy for remaining work
 
-Reproduced need → narrow owning check → owning live scenario when required → independent labels for perceptual claims.
+Reproduced need → narrow owning check → technical/deployment checks when required.
+Ordinary painting supplies artistic feedback; retained artistic scenarios are optional
+diagnostic references. Independent labels are necessary for calibrated perceptual claims,
+not to close every engineering task.
 For code slices, reuse existing coverage and keep only distinct risky scenarios; no routine variant matrices,
 helper-mirroring tests or repeated unchanged runs. Run only the affected checks; full suites belong to the gates below.
 Run canonical verification for machine closure/before PR or release; docs-only changes use preservation/diff/link audits.
-Update the matrix and retire completed actions to CHANGELOG. A ready implementation keeps one concrete live gate here,
-not its implementation/test history. Optional exploration/tool migrations/caching/transport/thumbnail/anatomy pipelines
+Update the matrix with actual evidence and retire completed engineering actions to CHANGELOG.
+Do not retain an active TODO solely because a separate artistic test has not been run.
+Keep only applicable safety, deployment, concrete dependency and release gates mandatory;
+historical artistic acceptance stays here as reference, not a blocker. Optional exploration/tool migrations/caching/transport/thumbnail/anatomy pipelines
 need decision-changing evidence; follow [external intake](external-intake.md).

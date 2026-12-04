@@ -22,6 +22,7 @@ export interface ArtisticOperationRequest {
   runtimeRevision: string;
   styleContract?: OpenStyleContract;
   styleChangeDomains?: string[];
+  styleMethodClass?: string;
 }
 
 export interface ArtisticOperationPlan {
@@ -85,6 +86,7 @@ export function compileArtisticOperation(
       ? projectStyleMethodTraitEvidence(request.styleContract, {
         stage: request.stage ?? '',
         changeDomains: request.styleChangeDomains,
+        methodClass: request.styleMethodClass,
       })
       : undefined;
     method = selectPaintingMethod(

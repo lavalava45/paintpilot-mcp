@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 const source = readFileSync(new URL('../uxp-plugin/main.js', import.meta.url), 'utf8')
   .replace(/\npollLoop\(\);\s*$/, '\n');
 
-function bootstrapHarness(options: { deploymentMarker?: { source_sha256: string }; fetch?: (url: string) => Promise<any>; dropModalReturn?: boolean; dropDocumentReturn?: boolean; batchPlay?: (descriptors: any[]) => Promise<any[]>; notifications?: { add: (events: string[], callback: (event: string, descriptor: any) => void) => Promise<void>; remove: (events: string[], callback: (event: string, descriptor: any) => void) => Promise<void> } } = {}) {
+function bootstrapHarness(options: { deploymentMarker?: { source_sha256: string }; fetch?: (url: string) => Promise<any>; dropModalReturn?: boolean; dropDocumentReturn?: boolean; rejectModalCompletion?: boolean; batchPlay?: (descriptors: any[]) => Promise<any[]>; notifications?: { add: (events: string[], callback: (event: string, descriptor: any) => void) => Promise<void>; remove: (events: string[], callback: (event: string, descriptor: any) => void) => Promise<void> } } = {}) {
   const calls: Array<{ kind: string; value?: unknown }> = [];
   let modalDepth = 0;
   const inertDispatcher = async () => ({ handled: false });
@@ -24,15 +24,16 @@ function bootstrapHarness(options: { deploymentMarker?: { source_sha256: string 
     activeDocument: null,
     documents: {
       length: 0,
-      async add(options: Record<string, unknown>) {
+      *[Symbol.iterator]() { for (let i = 0; i < this.length; i++) yield app.documents[i]; },
+      async add(documentOptions: Record<string, unknown>) {
         if (modalDepth < 1) throw new Error('document add must run inside executeAsModal');
-        calls.push({ kind: 'add', value: options });
+        calls.push({ kind: 'add', value: documentOptions });
         const document = {
           id: 41,
           name: 'Untitled-1',
-          width: options.width,
-          height: options.height,
-          resolution: options.resolution,
+          width: documentOptions.width,
+          height: documentOptions.height,
+          resolution: documentOptions.resolution,
         };
         app.activeDocument = document;
         app.documents[0] = document;
@@ -61,11 +62,12 @@ function bootstrapHarness(options: { deploymentMarker?: { source_sha256: string 
     },
   };
   const core = {
-    async executeAsModal(fn: () => Promise<unknown>, options: unknown) {
-      calls.push({ kind: 'modal', value: options });
+    async executeAsModal(fn: () => Promise<unknown>, modalOptions: unknown) {
+      calls.push({ kind: 'modal', value: modalOptions });
       modalDepth += 1;
       try {
         const result = await fn();
+        if (options.rejectModalCompletion) throw new Error('modal completion lost');
         return options.dropModalReturn ? undefined : result;
       } finally {
         modalDepth -= 1;
@@ -109,7 +111,7 @@ function bootstrapHarness(options: { deploymentMarker?: { source_sha256: string 
   ) as {
     selectBrushPreset(params: Record<string, unknown>): Promise<Record<string, any>>;
     normalizeBrushSettingsDescriptor(descriptor: Record<string, unknown>): Record<string, any>;
-    createDocumentMutation(params: Record<string, unknown>): Promise<Record<string, any>>;
+    createDocumentMutation(params: Record<string, unknown>, lifecycle?: { beforeCreate(): Promise<void>; created(id: number, witness: unknown): void }): Promise<Record<string, any>>;
     openImageMutation(params: Record<string, unknown>): Promise<Record<string, any>>;
     pollOnce(): Promise<boolean>;
   };
@@ -208,7 +210,7 @@ describe('UXP bootstrap mutations', () => {
           listener?.('select', { _target: [{ _ref: 'brush', _name: 'Different Brush' }] });
         }
         return descriptor._obj === 'get'
-          ? { currentToolOptions: { brush: { name: 'Installed Dry Brush', diameter: 16 } } }
+          ? { currentToolOptions: { presetName: 'Installed Dry Brush', brush: { diameter: 16 } } }
           : {};
       }),
     });
@@ -249,8 +251,8 @@ describe('UXP bootstrap mutations', () => {
       const target = descriptor._target?.[0]?._ref;
       if (descriptor._obj === 'select' && target === 'paintbrushTool') selected = 'default-brush';
       if (descriptor._obj === 'select' && target === 'brush') selected = descriptor._target[0]._name;
-      if (descriptor._obj === 'get') return { currentToolOptions: { brush: {
-        ...(readable ? { name: selected } : {}), diameter: 20 } } };
+      if (descriptor._obj === 'get') return { currentToolOptions: {
+        ...(readable ? { presetName: selected } : {}), brush: { diameter: 20 } } };
       return {};
     }) });
     expect((await f.selectBrushPreset({ name: 'Installed Dry Brush' })).preset).toBe('Installed Dry Brush');
@@ -278,14 +280,40 @@ describe('UXP bootstrap mutations', () => {
     const harness = bootstrapHarness({ batchPlay: async descriptors => descriptors.map(descriptor => {
       if (descriptor._obj !== 'get') return {};
       reads++;
-      return { currentToolOptions: { brush: {
-        diameter: 24, ...(reads >= 2 ? { name: 'Installed Dry Brush' } : {}),
-      } } };
+      return { currentToolOptions: {
+        ...(reads >= 2 ? { presetName: 'Installed Dry Brush' } : {}), brush: { diameter: 24 },
+      } };
     }) });
     const result = await harness.selectBrushPreset({ name: 'Installed Dry Brush' });
     expect(reads).toBe(2);
     expect(result).toMatchObject({ preset: 'Installed Dry Brush',
       preset_verification: { source: 'independent_current_tool_options' } });
+  });
+  it.each(['modal', 'notification'])('checks independent readback even with apparent %s identity', async evidence => {
+    let reads = 0;
+    let listener: ((event: string, descriptor: any) => void) | undefined;
+    const harness = bootstrapHarness({
+      notifications: {
+        add: async (_events, callback) => { listener = callback; },
+        remove: async () => { listener = undefined; },
+      },
+      batchPlay: async descriptors => descriptors.map(d => {
+        if (evidence === 'notification' && d._obj === 'select' && d._target[0]._ref === 'brush')
+          listener?.('select', { _target: [{ _ref: 'brush', _name: 'Installed Dry Brush' }] });
+        if (d._obj !== 'get') return {};
+        reads++;
+        return { currentToolOptions: { ...(reads === 1
+          ? evidence === 'modal' ? { presetName: 'Installed Dry Brush' } : {}
+          : { presetName: 'Different Brush' }),
+          brush: { diameter: reads === 1 ? 24 : 40 } } };
+      }),
+    });
+    const result = await harness.selectBrushPreset({ name: 'Installed Dry Brush' });
+    expect(reads).toBe(2);
+    expect(result).toMatchObject({ preset: null, settings: { size: 40 },
+      preset_verification: { source: 'conflicting_evidence', native_diagnostics: {
+        independent_readback: { preset: 'Different Brush', identity_status: 'reported' },
+      } } });
   });
   it('never invokes unsupported active brush Get that raises Photoshop modal errors', async () => {
     const queries: any[] = [];
@@ -302,6 +330,19 @@ describe('UXP bootstrap mutations', () => {
     expect(result.preset_verification.source).toBe('unavailable');
     expect(result.preset_verification.native_diagnostics.active_brush_query).toBeUndefined();
   });
+  it('does not treat a sampled tip name or its identifier as active preset identity', () => {
+    const h = bootstrapHarness();
+    const settings = h.normalizeBrushSettingsDescriptor({ currentToolOptions: {
+      brush: { _obj: 'sampledBrush', name: 'Sampled Tip', sampledData: 'tip-id', diameter: 45 },
+      brushName: 'Ambiguous name', opacity: 20, flow: 70,
+    } });
+    expect(settings.preset).toBeUndefined();
+    expect(settings).toMatchObject({ preset_identity: { status: 'unavailable', observed_preset: null },
+      brush_tip: { type: 'sampledBrush', name: 'Sampled Tip', sampled_data_id: 'tip-id' } });
+    expect(h.normalizeBrushSettingsDescriptor({ currentToolOptions: {
+      presetName: 'Wash', brushPreset: 'Other', brush: { diameter: 45 },
+    } })).toMatchObject({ preset_identity: { status: 'conflicting', observed_preset: null } });
+  });
   it('reads native dtipsHardness instead of inventing a default hardness', () => {
     const harness = bootstrapHarness();
     const native = harness.normalizeBrushSettingsDescriptor({ currentToolOptions: {
@@ -317,6 +358,26 @@ describe('UXP bootstrap mutations', () => {
     const result = await harness.createDocumentMutation({ width: 640, height: 360 });
     expect(result).toMatchObject({ operation: 'create_document', document: { id: 41, width: 640, height: 360 } });
     expect(harness.calls.filter(call => call.kind === 'add')).toHaveLength(1);
+  });
+  it('records owned document identity inside native creation even when modal completion fails', async () => {
+    const h = bootstrapHarness({ rejectModalCompletion: true, dropDocumentReturn: true });
+    const captured: unknown[] = [];
+    await expect(h.createDocumentMutation({ width: 960, height: 820 }, {
+      beforeCreate: async () => { expect(h.calls.filter(c => c.kind === 'add')).toHaveLength(0); },
+      created: (id, witness) => { captured.push({ id, witness }); },
+    })).rejects.toThrow('modal completion lost');
+    expect(captured).toEqual([{ id: 41, witness: expect.objectContaining({
+      protocol: 'photoshop.uxp.document_instance_witness.v1', session_id: expect.any(String), token: expect.any(String),
+    }) }]);
+    expect(h.calls.filter(c => c.kind === 'add')).toHaveLength(1);
+  });
+  it('does not create a sheet if its pinned baseline has changed when the modal is acquired', async () => {
+    const h = bootstrapHarness();
+    await expect(h.createDocumentMutation({ width: 960, height: 820 }, {
+      beforeCreate: async () => { throw new Error('brush_probe_baseline_changed'); },
+      created: () => { throw new Error('must not create'); },
+    })).rejects.toThrow('brush_probe_baseline_changed');
+    expect(h.calls.filter(c => c.kind === 'add')).toHaveLength(0);
   });
   it('keeps selection post-mutation readback modal-safe inside executeAsModal', () => {
     for (const functionName of ['selectShapeMutation', 'featherSelectionMutation', 'selectSubjectMutation']) {

@@ -300,6 +300,10 @@ function steps(request: Row): Row[] {
 // Ignore labels, colors and operation ids when detecting repeated construction.
 // Retain actual geometry/light/material parameters; a corrected target is a strategy change.
 export function correctionStrategy(request: Row, kind?: string): string {
+  return correctionStrategyDigest(request, kind, true);
+}
+
+function correctionStrategyDigest(request: Row, kind: string | undefined, includeMarkParameters: boolean): string {
   const keys = new Set([
     'x',
     'y',
@@ -354,19 +358,35 @@ export function correctionStrategy(request: Row, kind?: string): string {
       'stops',
     ])
       keys.add(key);
-  const geometry = (value: any): any => {
-    if (Array.isArray(value)) return value.map(geometry);
+  const geometry = (value: any, fields = keys): any => {
+    if (Array.isArray(value)) return value.map(item => geometry(item, fields));
     if (!value || typeof value !== 'object') return value;
     return Object.fromEntries(
       Object.entries(value)
-        .filter(([key, item]) => keys.has(key) || (item && typeof item === 'object'))
+        .filter(([key, item]) => fields.has(key) || (item && typeof item === 'object'))
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([key, item]) => [key, geometry(item)])
+        .map(([key, item]) => [key, geometry(item, fields)])
     );
   };
   const atoms = steps(request)
     .filter((row) => row.tool !== 'photoshop_create_layer')
-    .map((row) => ({ tool: row.tool, geometry: geometry(row.args) }));
+    .map((row) => {
+      // For a material/light deficit, the executable mark mechanism can
+      // change while the geometry deliberately stays fixed. Do not confuse
+      // a different requested preset or flow with a renamed strategy.
+      // For structural corrections keep the original geometry-only contract.
+      const fields = new Set(keys);
+      if (includeMarkParameters && ['light', 'material'].includes(kind ?? '')) {
+        if (row.tool === 'photoshop_select_brush_preset') fields.add('name');
+        if (row.tool === 'photoshop_set_brush'
+          || row.tool === 'photoshop_paint_strokes' || row.tool === 'photoshop_paint_dabs') {
+          for (const key of ['flow', 'hardness', 'spacing', 'angle', 'roundness', 'flip_x', 'flip_y',
+            'use_pressure_size', 'use_pressure_opacity', 'airbrush', 'simulate_pressure',
+            'tool', 'steps', 'easing', 'closed']) fields.add(key);
+        }
+      }
+      return { tool: row.tool, geometry: geometry(row.args, fields) };
+    });
   return createHash('sha256')
     .update(
       JSON.stringify({
@@ -666,12 +686,31 @@ export function criticCorrectionIssue(state: Row, request: Row, originalOperatio
 export function correctionAttemptState(state: Row, records: Row[]): Row {
   const byId = new Map(records.map(record => [record.id, record]));
   const prior = state.critic_correction_attempts ?? {};
-  const valid = Object.fromEntries(Object.entries(prior).filter(([, attempt]) => {
-    const source = byId.get((attempt as Row)?.operation_id);
-    return !source || completedArtisticExecution(source);
+  let changed = false;
+  const valid = Object.fromEntries(Object.entries(prior).flatMap(([id, value]) => {
+    const attempt = value as Row;
+    const source = byId.get(attempt?.operation_id);
+    if (source && !completedArtisticExecution(source)) {
+      changed = true;
+      return [];
+    }
+    // A retained legacy count may conflate different native mark settings.
+    // Rebind only the exact known last completed attempt and keep its no-gain
+    // evidence; do not invent evidence that earlier attempts used that brush.
+    const finding = source ? selectedCriticCorrection(state, source) : undefined;
+    if (source && finding?.problem_id === id
+      && ['light', 'material'].includes(finding.correction_kind)
+      && attempt.strategy_sha256 === correctionStrategyDigest(source, finding.correction_kind, false)) {
+      const digest = correctionStrategy(source, finding.correction_kind);
+      if (digest !== attempt.strategy_sha256) {
+        changed = true;
+        return [[id, { ...attempt, strategy_sha256: digest,
+          no_gain_count: Math.min(1, attempt.no_gain_count ?? 0) }]];
+      }
+    }
+    return [[id, attempt]];
   }));
-  return Object.keys(valid).length === Object.keys(prior).length
-    ? state : { ...state, critic_correction_attempts: valid };
+  return changed ? { ...state, critic_correction_attempts: valid } : state;
 }
 
 export function advanceCriticCorrections(
@@ -698,7 +737,10 @@ export function advanceCriticCorrections(
     const prior = attempts[finding.problem_id];
     if (prior?.operation_id !== record.id) {
       const signature = correctionStrategy(record, finding.correction_kind);
-      const noGain = observation.verdict !== 'improvement' || observation.target_resolved !== 'yes';
+      // An honestly reviewed incremental improvement is not a failed strategy
+      // just because the entire target still needs another pass. Whole-scene
+      // debt and the separate repeated structural-defect gate remain open.
+      const noGain = observation.verdict !== 'improvement';
       attempts[finding.problem_id] = {
         operation_id: record.id,
         frame_sha256: record.preview?.sha256,

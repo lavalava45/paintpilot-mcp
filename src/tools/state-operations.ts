@@ -224,6 +224,7 @@ export async function runPreview(router: PhotoshopBackendRouter, args: Args): Pr
         bytes: wholeBytes.byteLength,
         mime_type: capture.whole.mimeType || 'image/jpeg',
         sha256: hash(wholeBytes),
+        capture_spec: { max_dimension_px: maxDimension, quality },
         include_image: includeImage,
         ...canvasMetadata(capture.whole),
         ...(materializedPath ? { materialized_path: materializedPath } : {}),

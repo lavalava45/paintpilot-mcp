@@ -368,7 +368,11 @@ it('returns multiple exact contracts in one read-only call', async () => {
 
 async function nativeRebuild(clearFailure = false, targetIds = [9]) {
   const source = readFileSync(new URL('../uxp-plugin/main.js', import.meta.url), 'utf8');
-  const block = source.slice(
+  const helpers = source.slice(source.indexOf('async function selectVerifiedPaintLayerModal('),
+    source.indexOf('async function selectLayerByNameMutation(')) + '\n' +
+    source.slice(source.indexOf('async function abortFailedPaintBatch('),
+      source.indexOf('async function selectStrokeMaskModal('));
+  const block = helpers + '\n' + source.slice(
     source.indexOf('async function paintRegions(params'),
     source.indexOf('function previewDocumentDescriptor')
   );
@@ -377,13 +381,18 @@ async function nativeRebuild(clearFailure = false, targetIds = [9]) {
     id: 7,
     activeLayers: [{ id: 9 }],
     selection: {
-      selectAll: async () => events.push('select-all'),
-      deselect: async () => events.push('deselect'),
+      bounds: null,
+      selectAll: async () => { events.push('select-all'); doc.selection.bounds = { left: 0, top: 0, right: 100, bottom: 100 }; },
+      deselect: async () => { events.push('deselect'); doc.selection.bounds = null; },
     },
     pathItems: { add: async () => events.push('path-added') },
   };
   const batchPlay = async (descriptors: any[]) => {
-    for (const descriptor of descriptors) events.push(descriptor._obj);
+    for (const descriptor of descriptors) {
+      events.push(descriptor._obj);
+      if (descriptor._obj === 'select' && typeof descriptor.id === 'number') doc.activeLayers = [{ id: descriptor.id }];
+      if (descriptor._obj === 'set' && descriptor.to?._ref === 'path') doc.selection.bounds = { left: 1, top: 1, right: 2, bottom: 2 };
+    }
     if (descriptors[0]._obj === 'get') return [{ name: 'component', layerKind: 1 }];
     if (clearFailure && descriptors[0]._obj === 'delete') return [{ _obj: 'error' }];
     return [{}];
@@ -417,6 +426,7 @@ async function nativeRebuild(clearFailure = false, targetIds = [9]) {
     // The isolated paintRegions VM slice calls the shared brush-restoration
     // helper even when this region-only fixture has no brush state to restore.
     restoreBatchBrushStyle: async () => {},
+    documentInstanceWitness: (id: number) => ({ protocol: 'photoshop.uxp.document_instance_witness.v1', session_id: 'rebuild-fixture', token: 'rebuild-fixture:' + id }),
     Date,
     Number,
     Array,
@@ -623,6 +633,29 @@ it('publishes a fail-closed whole-brief completion decision across saves, false 
   expect(wholeBriefCompletionContract(state, 'ready').completion_allowed).toBe(false);
   state.chat_critic_review.document_incarnation_id = 'host:new';
   state.scene_foundation.document_incarnation_id = 'host:new';
+  // Same bytes and brief do not transfer the old Painter's completion to
+  // another document incarnation, even after the new Critic approves it.
+  expect(wholeBriefCompletionContract(state, 'ready')).toMatchObject({
+    completion_allowed: false, reasons: expect.arrayContaining(['whole_brief_review_required']),
+  });
+  state.painting_completion.document_incarnation_id = undefined;
+  expect(wholeBriefCompletionContract(state, 'ready').completion_allowed).toBe(false);
+  state.painting_completion = bindPaintingCompletion({
+    scope: 'whole-brief', summary: 'Reassessed the exact current document against the original brief.',
+    criteria: Object.fromEntries(COMPLETION_CRITERIA.map(key => [key, 'pass'])),
+  }, state, 'frame-1');
+  expect(wholeBriefCompletionContract(state, 'ready').completion_allowed).toBe(true);
+  // The durable store records a witness object, not a boolean flag.
+  state.document_instance = { identity_pending: { witness: { token: 'pending-host' },
+    reason: 'host_session_changed', observed_at: '2026-12-03T00:00:00Z' } };
+  expect(wholeBriefCompletionContract(state, 'ready')).toMatchObject({
+    status: 'blocked', completion_allowed: false, reasons: ['document_identity_unverified'],
+    next_required_action: expect.stringContaining('photoshop_guard_resume'),
+  });
+  expect(wholeBriefCompletionContract(state, 'reconcile uncertain operation op-7')).toMatchObject({
+    status: 'blocked', completion_allowed: false, next_required_action: 'reconcile uncertain operation op-7',
+  });
+  delete state.document_instance.identity_pending;
   expect(wholeBriefCompletionContract(state, 'ready').completion_allowed).toBe(true);
   state.painting_completion.criteria.form_proportions = 'unknown';
   expect(wholeBriefCompletionContract(state, 'ready').reasons).toContain('whole_brief_criteria_unmet');

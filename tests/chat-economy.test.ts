@@ -9,6 +9,7 @@ import { ToolRegistry } from '../src/core/tool-registry.js';
 import { createGuardTools } from '../src/tools/guard-tools.js';
 import { withToolExecutionContext } from '../src/core/execution-context.js';
 import { projectGuardDiagnostics } from '../src/core/guard/response-budget.js';
+import { confirmedFootprintExecutions } from '../src/core/guard/cycle.js';
 import { installProtocolHandlers } from '../src/core/server-protocol.js';
 import { currentToolExecutionContext } from '../src/core/execution-context.js';
 
@@ -37,8 +38,9 @@ function fixture() {
     runtime.store.write({ ...record, verdict: { sha256: sha ?? record.preview.sha256, disposition: 'accept', at: new Date().toISOString() } });
   };
   const tool = createGuardTools(runtime).find(t => t.tool.name === 'photoshop_guard_review_image')!;
-  const review = async (id: string, context?: string, args = {}) => {
-    const result = await withToolExecutionContext(context ? { reviewContextId: context } : {},
+  const review = async (id: string, context?: string, args = {}, generation: string | null = 'a'.repeat(64), published: string[] = []) => {
+    const result = await withToolExecutionContext(context ? { reviewContextId: context,
+      ...(generation ? { reviewContextGeneration: generation, reviewHostPublishedSha256: published } : {}) } : {},
       () => tool.handler({ operation_id: id, ...args }));
     const text = result.content.find(x => x.type === 'text')!;
     return { result, body: JSON.parse(text.type === 'text' ? text.text : '{}'),
@@ -136,6 +138,18 @@ it('archives routine compatibility/telemetry without dropping execution, targets
   expect(projectGuardDiagnostics(failure, f.dir)).toMatchObject({ blocking_issue: 'foreign owner', operation_receipt: input.operation_receipt });
 });
 
+it('keeps measured footprint mode and batch-level evidence visible in compact Guard review without claiming individual visibility', () => {
+  const f = fixture();
+  const mode = { sample: { size: 40, opacity: 100, flow: 100 }, applied_ranges: { size: { min: 4, max: 4 } }, mode_relation: 'changed', artistic_result: 'not-assessed' };
+  const body = { ok: true, details: { layer_id: 7, footprint_profile_id: 'p', footprint_configuration_verified: true, target_layer_pixel_change_verified: true,
+    executed_stroke_command_count: 2, footprint_pixel_evidence: [{ target_changed_pixels: 1 }], footprint_mode_evidence: mode } };
+  const result = { content: [{ type: 'text', text: JSON.stringify({ ok: true, mutation_results: { paint: body } }) }] };
+  const footprint_executions = confirmedFootprintExecutions(result);
+  expect(footprint_executions).toEqual([{ step_id: 'paint', layer_id: 7, footprint_profile_id: 'p', executed_stroke_command_count: 2, changed_batch_count: 1,
+    target_layer_pixel_change_verified: true, individual_marks_verified: false, composition_visibility_verified: false, footprint_configuration_verified: true, footprint_mode_evidence: mode }]);
+  expect(projectGuardDiagnostics({ execution: { phase: 'completed', failed: false }, confirmed_targets: { footprint_executions }, preview: { path: 'exact.jpg' }, required_user_report: { result_hint: 'native receipt' } }, f.dir)).toMatchObject({ confirmed_targets: { footprint_executions } });
+});
+
 it('MCP binds only host metadata, never a model-authored context argument', async () => {
   let handler: (request: any) => Promise<any> = async () => {};
   let observed: unknown;
@@ -149,6 +163,32 @@ it('MCP binds only host metadata, never a model-authored context argument', asyn
       _meta: { 'paintpilot/review-context': context, photoshop_mcp_deadline_at: 12345 } } });
     expect(observed).toEqual({ deadlineAt: 12345, ...(context === 'chat-a' ? { reviewContextId: 'chat-a' } : {}) });
   }
+  const generation = 'a'.repeat(64), sha = 'b'.repeat(64);
+  await handler({ params: { name: 'photoshop_guard_review_image',
+    arguments: { reviewContextId: 'forged', reviewContextGeneration: 'forged' },
+    _meta: { 'paintpilot/review-context': 'chat-a', 'paintpilot/review-generation': generation,
+      'paintpilot/host-published-image-sha256': [sha, sha] } } });
+  expect(observed).toEqual({ reviewContextId: 'chat-a', reviewContextGeneration: generation, reviewHostPublishedSha256: [sha] });
+});
+
+it('does not reuse a prior native turn or a conversation-only witness, even with the same exact image', async () => {
+  const f = fixture(), frame = f.frame('frame', 90); f.add('first', frame);
+  await f.review('first', 'chat-a'); f.accept('first');
+  f.add('next', frame);
+  const fresh = await f.review('next', 'chat-a', {}, 'b'.repeat(64), [frame.sha256]);
+  expect(fresh.images).toHaveLength(1);
+  expect(fresh.body.delivery.host_transport).toMatchObject({
+    context_generation_verified: true, prior_locally_published_roles: ['after'], model_availability: 'unknown_until_observation',
+  });
+  await withToolExecutionContext({ reviewContextId: 'chat-a', reviewContextGeneration: 'c'.repeat(64) }, async () =>
+    expect(f.runtime.store.visualDeliveryDebt(f.runtime.store.read('next'))).not.toBeNull());
+  await withToolExecutionContext({ reviewContextId: 'chat-a' }, async () =>
+    expect(f.runtime.store.visualDeliveryDebt(f.runtime.store.read('next'))).not.toBeNull());
+  expect(f.runtime.store.visualDeliveryDebt(f.runtime.store.read('next'))).not.toBeNull();
+  f.accept('next');
+  expect((await f.review('next', 'chat-a', {}, null)).images).toHaveLength(1);
+  await withToolExecutionContext({ reviewContextId: 'chat-a' }, async () =>
+    expect(f.runtime.store.visualDeliveryDebt(f.runtime.store.read('next'))).toBeNull());
 });
 
 it('does not reuse a cached image while document identity is quarantined', async () => {
@@ -159,18 +199,37 @@ it('does not reuse a cached image while document identity is quarantined', async
   expect((await f.review('next', 'chat-a')).images).toHaveLength(1);
 });
 
-it('reuses the same delivered operation before verdict without claiming observation; explicit force is bounded', async () => {
+it('redelivers an unobserved operation and bounds retries without stale visual authority', async () => {
   const f = fixture(), frame = f.frame('unobserved-same', 100); f.add('same', frame);
   await f.review('same', 'chat-a');
   const reused = await f.review('same', 'chat-a');
-  expect(reused.images).toHaveLength(0);
-  expect(reused.body.delivery.delivered[0].reused_from).toMatchObject({ confirmed_delivery: true, confirmed_observation: false });
+  expect(reused.images).toHaveLength(1);
+  expect(reused.body.delivery.delivered[0].reused_from).toBeUndefined();
   expect(f.runtime.store.read('same')).not.toHaveProperty('verdict');
   const unjustified = await f.review('same', 'chat-a', { force_redelivery: true });
   expect(unjustified.body.code).toBe('guard_review_redelivery_reason_required');
   const forced = await f.review('same', 'chat-a', { force_redelivery: true, redelivery_reason: 'images-unavailable' });
   expect(forced.images).toHaveLength(1);
   const repeated = await f.review('same', 'chat-a', { force_redelivery: true, redelivery_reason: 'images-unavailable' });
-  expect(repeated.images).toHaveLength(0); expect(repeated.body.code).toBe('guard_review_repeated_forced_delivery');
+  expect(repeated.images).toHaveLength(1);
+  const exhausted = await f.review('same', 'chat-a', { force_redelivery: true, redelivery_reason: 'images-unavailable' });
+  expect(exhausted.images).toHaveLength(0); expect(exhausted.body.code).toBe('guard_review_repeated_forced_delivery');
+  expect(f.runtime.store.visualDeliveryDebt(f.runtime.store.read('same'))).not.toBeNull();
   expect((await f.review('same', 'chat-b', { force_redelivery: true, redelivery_reason: 'images-unavailable' })).images).toHaveLength(1);
+});
+
+it('invalidates the old receipt when forced delivery fails and isolates a repeated multi-image response', async () => {
+  const f = fixture(), before = f.frame('before', 80), after = f.frame('after', 140);
+  f.add('both', after, before);
+  expect((await f.review('both', 'chat-a')).images).toHaveLength(2);
+  const force = { force_redelivery: true, redelivery_reason: 'delivery-failed' };
+  expect((await f.review('both', 'chat-a', force)).images).toHaveLength(2);
+  const isolated = await f.review('both', 'chat-a', force);
+  expect(isolated.images).toHaveLength(1);
+  expect(isolated.body.delivery.delivery_complete).toBe(false);
+  fs.unlinkSync(before.materialized_path);
+  const failed = await f.review('both', 'chat-a', { ...force, roles: ['before'] });
+  expect(failed.images).toHaveLength(0);
+  expect(failed.body.delivery.delivery_complete).toBe(false);
+  expect(f.runtime.store.visualDeliveryDebt(f.runtime.store.read('both')).undelivered_roles).toContain('before');
 });

@@ -8,6 +8,7 @@ import {
   type UxpSaveFormat,
 } from '../platform/uxp-bridge-client.js';
 import { atomicFailure, atomicFailureFromError, atomicSuccess } from './atomic-shared.js';
+import { validatedDocumentInventory } from '../core/guard/document-inventory.js';
 
 type Args = Record<string, unknown>;
 type ActiveTarget = { document_id: number } | { index: number } | { document_name: string };
@@ -126,12 +127,14 @@ export async function runListDocuments(router: PhotoshopBackendRouter): Promise<
       });
     }
 
-    const count = typeof value.count === 'number' ? value.count : 0;
+    const inventory = validatedDocumentInventory(value);
+    if (!inventory) throw new Error('document_inventory_unverified: native document list is incomplete or ambiguous');
+    const count = inventory.length;
     const summary = count > 0 ? `${count} open document${count === 1 ? '' : 's'}` : 'No documents open';
     const nextTool = count > 0 ? 'photoshop_get_document_info' : 'photoshop_create_document';
     const details: Record<string, unknown> = {
       active_document_id: value.active_document_id ?? null,
-      documents: value.documents ?? [],
+      documents: value.documents,
       count,
     };
     if (value.context !== undefined) details.context = value.context;

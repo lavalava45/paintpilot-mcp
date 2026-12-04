@@ -13,10 +13,14 @@ squash do not mean the changes are absent.
 Do not mistake repeatedly expanding infrastructure coverage, telemetry counters,
 documentation or the number of passing tests for progress on painting quality.
 Start each engineering session by identifying one *still-open* user-facing
-roadmap outcome and the smallest concrete step toward accepting it on real pixels.
-If a live COS/Photoshop prerequisite is unavailable, report BLOCKED and choose
-another useful artistic or execution problem; do not fill an unattended session
-with speculative telemetry edge cases.
+roadmap outcome and the smallest concrete useful engineering step. Per the
+owner decision of 2026-12-04, ordinary painting is ongoing artistic feedback,
+not a compulsory individual live acceptance campaign for every change. Close
+implemented fixes after applicable regression, technical and deployment checks;
+record the actual evidence level without claiming unperformed live tests passed.
+If a real required COS/Photoshop prerequisite is unavailable, report the exact
+blocker and choose another useful problem. Do not substitute speculative
+telemetry or invent a requirement for extra owner-led artistic tests.
 
 **E.8a is maintenance-only unless a real failure is reproduced.** The existing
 archive/benchmark tests cover integer limits, sequence/checksum integrity,
@@ -31,13 +35,16 @@ actual regression and run verify:canonical only for integration/release gates.
 
 **Documentation is a task queue, not a session transcript.**
 PAINTING-ROADMAP.md is the short priority plan: outcome, next action and completion boundary.
-Task-specific requirements and conditional acceptance belong in docs/PAINTING-WORK-DETAILS.md;
-read only the owning section after selecting a roadmap outcome. Do not refill the main plan
-with test matrices or session reports. Implementation details, exact operation IDs, per-pass timings and test totals
-belong in CHANGELOG.md or a verified archive snapshot. On closing an item,
-remove its completed TODO only after preserving the original document and
-verifying the actual code/live evidence. One short, evidence-backed report per
-session; no repeated success reports for the same unchanged boundary.
+Task-specific requirements and historical acceptance scenarios belong in docs/PAINTING-WORK-DETAILS.md;
+read only the owning section after selecting a roadmap outcome. These scenarios are reference material,
+not an additional active queue. Do not refill the main plan with test matrices or session reports.
+Implementation details, exact operation IDs, per-pass timings and test totals belong in CHANGELOG.md
+or a verified archive snapshot. Close a completed engineering TODO when the applicable technical
+checks and deployment obligations are met, preserving the original document and actual evidence.
+Reopen on a concrete observed defect; absent additional artistic acceptance alone is not a blocker.
+Mandatory runtime safety, explicit user constraints, technical Stop/recovery/History/PSD validation
+and finite public-release gates remain unchanged. Agents own necessary targeted technical checks.
+One short, evidence-backed report per session; no repeated success reports for the same unchanged boundary.
 
 ## ChatGPT Critic role (2026-10-10 source)
 

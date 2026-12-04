@@ -145,6 +145,10 @@ export function installProtocolHandlers(runtime: ProtocolRuntime): void {
       );
       const deadlineAt = requestDeadline(request.params);
       const contextId = request.params._meta?.['paintpilot/review-context'];
+      const generation = request.params._meta?.['paintpilot/review-generation'];
+      const published = request.params._meta?.['paintpilot/host-published-image-sha256'];
+      const verifiedGeneration = typeof contextId === 'string' && !!contextId.trim() && contextId.length <= 256
+        && typeof generation === 'string' && /^[a-f0-9]{64}$/.test(generation) ? generation : undefined;
       const cosToken = request.params._meta?.['cos/stop-call-token'];
       const executionContext = {
         // Stock MCP hosts may send notifications/cancelled. Propagate this
@@ -156,6 +160,9 @@ export function installProtocolHandlers(runtime: ProtocolRuntime): void {
         ...(deadlineAt === undefined ? {} : { deadlineAt }),
         ...(typeof contextId === 'string' && contextId.trim() && contextId.length <= 256
           ? { reviewContextId: contextId } : {}),
+        ...(verifiedGeneration ? { reviewContextGeneration: verifiedGeneration,
+          ...(Array.isArray(published) && published.length <= 8 && published.every(hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))
+            ? { reviewHostPublishedSha256: [...new Set(published as string[])] } : {}) } : {}),
       };
       const result = await withToolExecutionContext(
         executionContext,

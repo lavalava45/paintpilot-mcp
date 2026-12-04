@@ -54,9 +54,15 @@ shipped production JavaScript; direct ZIP usage requires a local Node.js.
   technical/artistic evidence requirements. Photoshop Tools mode has no
   Art Director journal; direct edits are not automatically imported into
   guarded painting history.
-- Host Stop behavior varies. Never assume external Stop undoes a Photoshop
-  operation. Pending or uncertain operations must be reconciled rather
-  than replayed.
+- Stock COS requires no patched host. Its chat Stop button is not guaranteed
+  to cancel an in-flight Photoshop command. Delivered MCP cancellation blocks
+  subsequent dispatch from that request. In Painting Mode,
+  `photoshop_guard_request_stop` targets one known Guard `operation_id`,
+  not an entire Art Run; Photoshop Tools mode has no artistic Guard lifecycle.
+  Neither mechanism undoes dispatched commands. Reconcile pending or uncertain
+  execution instead of replaying it. Before maintenance, explicitly pause the
+  owning artist and any host continuation after a truthful checkpoint;
+  an unfinished painting must not be marked complete to permit a restart.
 - Existing developer preview limitations around brush-preset readback,
   Smart Filters, experimental geometry and unfinished artistic qualification
   still apply. No Beta or production-art quality claim is made.

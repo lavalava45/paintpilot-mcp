@@ -47,6 +47,12 @@ const UI_COPY = {
     paintingProfileSimple: 'simple_graphic — graphic / markers',
     paintingProfileNontrivial: 'nontrivial_painting — complex / experimental',
     paintingProfileNextRun: ' · applies to next art run',
+    paintingProfileActive: 'Active run: {profile} · {lock}',
+    paintingProfileLocked: 'locked by panel',
+    paintingProfileNotLocked: 'not panel-locked; Guard transitions still apply',
+    paintingProfileNoRun: 'No active art run',
+    paintingProfileUnverified: 'Active run profile: not verified',
+    paintingProfileChecking: 'Active run profile: checking…',
     languageLabel: 'Report language',
     languageAuto: 'auto',
     languageRu: 'Russian',
@@ -108,6 +114,12 @@ const UI_COPY = {
     paintingProfileSimple: 'simple_graphic — графика / фломастеры',
     paintingProfileNontrivial: 'nontrivial_painting — сложный / экспериментальный',
     paintingProfileNextRun: ' · для следующей работы',
+    paintingProfileActive: 'Текущая работа: {profile} · {lock}',
+    paintingProfileLocked: 'зафиксирован настройкой панели',
+    paintingProfileNotLocked: 'не зафиксирован панелью; действуют проверки Guard',
+    paintingProfileNoRun: 'Нет активной художественной работы',
+    paintingProfileUnverified: 'Профиль текущей работы: не подтверждён',
+    paintingProfileChecking: 'Профиль текущей работы: проверка…',
     languageLabel: 'Язык отчётов',
     languageAuto: 'авто',
     languageRu: 'русский',
@@ -200,6 +212,7 @@ function applyPanelLocale() {
     userConfigDetailNormal: 'detailNormal',
     userConfigDetailDetailed: 'detailDetailed',
     userConfigStatus: 'configLoading',
+    userConfigActiveProfile: 'paintingProfileChecking',
     ffmpegStatus: 'ffmpegChecking',
     ffmpegPath: 'ffmpegPathDetecting',
     photoshopWindowStatus: 'photoshopWindowChecking',
@@ -217,6 +230,10 @@ let videoTraceUpdateInFlight = false;
 let userConfigUiBound = false;
 let userConfigUpdateInFlight = false;
 let lastUserConfigDocumentId = null;
+let lastUserConfigDocumentWitness = null;
+let lastUserConfigRefreshAt = 0;
+let userConfigRefreshInFlight = false;
+let userConfigRequestGeneration = 0;
 let lastUserConfigEffective = {
   language: 'auto',
   commentary_mode: 'mixed',
@@ -250,6 +267,7 @@ function bridgeUiElements() {
     userConfigCommentaryMode: dom?.getElementById('userConfigCommentaryMode') ?? null,
     userConfigCommentaryDetail: dom?.getElementById('userConfigCommentaryDetail') ?? null,
     userConfigStatus: dom?.getElementById('userConfigStatus') ?? null,
+    userConfigActiveProfile: dom?.getElementById('userConfigActiveProfile') ?? null,
   };
 }
 
@@ -316,6 +334,7 @@ function setBridgeUiConnected(connected) {
   } = bridgeUiElements();
   if (dot) dot.className = connected ? 'dot connected' : 'dot';
   if (text) text.textContent = connected ? uiText('connected') : uiText('disconnected');
+  if (!connected) setActiveRunProfileText('paintingProfileUnverified');
   if (checkbox && !videoTraceUpdateInFlight) checkbox.disabled = !connected;
   if (!userConfigUpdateInFlight) {
     for (const select of [userConfigLanguage, userConfigPaintingProfile, userConfigCommentaryMode, userConfigCommentaryDetail]) {
@@ -385,6 +404,35 @@ function setUserConfigControlsDisabled(disabled) {
   }
 }
 
+function setActiveRunProfileText(key, values = {}) {
+  const { userConfigActiveProfile } = bridgeUiElements();
+  if (userConfigActiveProfile) userConfigActiveProfile.textContent = uiText(key, values);
+}
+
+function renderActiveRunProfile(state) {
+  const currentId = numericValue(app.activeDocument?.id) ?? null;
+  if (!bridgeUiConnected || state?.document_id !== currentId) {
+    setActiveRunProfileText('paintingProfileUnverified');
+    return;
+  }
+  if (state.active_run_profile_status === 'none') {
+    setActiveRunProfileText('paintingProfileNoRun');
+    return;
+  }
+  const currentWitness = currentId === null ? null : documentInstanceWitness(currentId)?.token;
+  if (state.active_run_profile_status !== 'bound'
+    || !currentWitness || state.active_run_document_witness !== currentWitness
+    || !['simple_graphic', 'nontrivial_painting'].includes(state.active_run_painting_profile)
+    || typeof state.active_run_profile_locked !== 'boolean') {
+    setActiveRunProfileText('paintingProfileUnverified');
+    return;
+  }
+  setActiveRunProfileText('paintingProfileActive', {
+    profile: state.active_run_painting_profile,
+    lock: uiText(state.active_run_profile_locked ? 'paintingProfileLocked' : 'paintingProfileNotLocked'),
+  });
+}
+
 function applyUserConfigState(state, saved = false, changedField = null) {
   const {
     userConfigLanguage,
@@ -412,6 +460,7 @@ function applyUserConfigState(state, saved = false, changedField = null) {
     commentary_mode: userConfigCommentaryMode?.value ?? lastUserConfigEffective.commentary_mode,
     commentary_detail: userConfigCommentaryDetail?.value ?? lastUserConfigEffective.commentary_detail,
   };
+  renderActiveRunProfile(state);
   if (!userConfigStatus) return;
   const warnings = Array.isArray(state?.warnings) ? state.warnings.filter(Boolean) : [];
   if (warnings.length) {
@@ -441,19 +490,26 @@ async function readUserConfigResponse(response) {
 }
 
 async function refreshUserConfig() {
+  if (userConfigUpdateInFlight || userConfigRefreshInFlight) return;
+  userConfigRefreshInFlight = true;
+  lastUserConfigRefreshAt = Date.now();
+  const generation = ++userConfigRequestGeneration;
   const { userConfigStatus } = bridgeUiElements();
   try {
     const response = await fetch(BRIDGE_BASE + '/settings/user-config');
     const state = await readUserConfigResponse(response);
+    if (generation !== userConfigRequestGeneration) return;
     applyUserConfigState(state);
     setUserConfigControlsDisabled(!bridgeUiConnected);
   } catch (error) {
+    if (generation !== userConfigRequestGeneration) return;
+    setActiveRunProfileText('paintingProfileUnverified');
     setUserConfigControlsDisabled(true);
     if (userConfigStatus) {
       userConfigStatus.textContent = uiText('configUnavailable', { error: error?.message ?? String(error) });
       userConfigStatus.className = 'detail config-status error';
     }
-  }
+  } finally { userConfigRefreshInFlight = false; }
 }
 
 async function updateUserConfigSetting(field, value) {
@@ -469,6 +525,7 @@ async function updateUserConfigSetting(field, value) {
   if (!select) return;
   const previous = lastUserConfigEffective[field];
   userConfigUpdateInFlight = true;
+  ++userConfigRequestGeneration;
   setUserConfigControlsDisabled(true);
   if (elements.userConfigStatus) {
     elements.userConfigStatus.textContent = uiText('configSaving');
@@ -1005,7 +1062,7 @@ function normalizeSessionState(descriptors) {
 }
 
 async function snapshotSessionState() {
-  return normalizeSessionState(await readSessionDescriptors());
+  return { ...normalizeSessionState(await readSessionDescriptors()), verified_layer_inventory_supported: true };
 }
 
 function documentInfoDescriptor(index) {
@@ -1163,6 +1220,8 @@ async function snapshotLayerList() {
   }
 
   const docDescriptor = sessionDescriptors.documentDescriptor ?? {};
+  const context = normalizeSessionState(sessionDescriptors);
+  const witness = context.document?.instanceWitness;
   const actionManagerLayerCount = numericValue(docDescriptor.numberOfLayers) ?? 0;
   const hasBackground = docDescriptor.hasBackgroundLayer === true;
   const firstIndex = hasBackground ? 0 : 1;
@@ -1198,7 +1257,13 @@ async function snapshotLayerList() {
   return {
     layerCount: layers.length,
     layers,
-    context: normalizeSessionState(sessionDescriptors),
+    context,
+    inventory_complete: !!witness && Number.isSafeInteger(docDescriptor.numberOfLayers)
+      && rawDescriptors.length === indices.length && rawDescriptors.every(row => row && row._obj !== 'error')
+      && layers.every(layer => Number.isSafeInteger(layer.id) && layer.id > 0)
+      && new Set(layers.map(layer => layer.id)).size === layers.length && pathParts.length === 0
+      && app.activeDocument?.id === context.document?.id
+      && sameProbeDescriptor(documentInstanceWitness(context.document.id), witness),
   };
 }
 
@@ -1276,13 +1341,13 @@ function normalizeBrushSettingsDescriptor(descriptor) {
     return numeric == null ? fallback : numeric;
   }
 
-  const presetName = [
-    brush.name,
-    brush._name,
+  // A sampled tip's name/ID is not the installed preset identity. Photoshop
+  // can share one tip between many presets with different dynamics/texture.
+  const presetNames = [...new Set([
     opts.presetName,
     opts.brushPreset,
-    opts.brushName,
-  ].find((value) => typeof value === 'string' && value.trim().length > 0);
+  ].filter(value => typeof value === 'string' && value.trim()).map(value => value.trim()))];
+  const presetName = presetNames.length === 1 ? presetNames[0] : null;
 
   // A fallback is useful for painting-state initialization, but it is not
   // evidence that Photoshop actually read back a requested setter value.
@@ -1314,7 +1379,17 @@ function normalizeBrushSettingsDescriptor(descriptor) {
   return {
     ok: true,
     observed_fields: observedFields,
-    ...(presetName ? { preset: presetName.trim() } : {}),
+    ...(presetName ? { preset: presetName } : {}),
+    preset_identity: {
+      status: presetNames.length > 1 ? 'conflicting' : presetName ? 'reported' : 'unavailable',
+      observed_preset: presetName,
+      ...(presetName ? { source: 'explicit_current_tool_options_field' } : {}),
+    },
+    brush_tip: {
+      type: typeof brush._obj === 'string' ? brush._obj : null,
+      name: typeof brush.name === 'string' ? brush.name : null,
+      sampled_data_id: typeof brush.sampledData === 'string' ? brush.sampledData : null,
+    },
     settings: {
       size: valueOr(brush.diameter, 1),
       hardness: valueOr(brush.dtipsHardness ?? brush.hardness, 100),
@@ -1348,12 +1423,59 @@ async function snapshotBrushSettings(batchOptions = READ_BATCHPLAY_OPTIONS) {
   return normalizeBrushSettingsDescriptor(descriptor);
 }
 
-async function snapshotBrushOptionsRaw() {
+// Action Manager GET returns raw descriptor data as ArrayBuffer (or a byte
+// view); SET accepts the ActionJSON raw-data envelope, not a ByteArray.
+// Encode at capture, before JSON transport or cloning can erase the bytes.
+// Keep a full, lossless descriptor for both readback comparison and replay.
+function brushActionJson(value, path = '$') {
+  const tag = Object.prototype.toString.call(value);
+  if (tag === '[object ArrayBuffer]' || ArrayBuffer.isView(value)) {
+    const bytes = tag === '[object ArrayBuffer]' ? new Uint8Array(value)
+      : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    let encoded = '';
+    for (let i = 0; i < bytes.length; i += 3) {
+      const a = bytes[i], b = bytes[i + 1] ?? 0, c = bytes[i + 2] ?? 0;
+      encoded += alphabet[a >> 2] + alphabet[((a & 3) << 4) | (b >> 4)]
+        + (i + 1 < bytes.length ? alphabet[((b & 15) << 2) | (c >> 6)] : '=')
+        + (i + 2 < bytes.length ? alphabet[c & 63] : '=');
+    }
+    return { _rawData: 'base64', _data: encoded };
+  }
+  if (Array.isArray(value)) return value.map((entry, index) => brushActionJson(entry, path + '[' + index + ']'));
+  if (value && typeof value === 'object') {
+    if (tag !== '[object Object]') throw new Error('brush_descriptor_unsupported_native_type:' + path + ':' + tag);
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, brushActionJson(entry, path + '.' + key)]));
+  }
+  return value;
+}
+
+async function snapshotBrushOptionsRaw(batchOptions = READ_BATCHPLAY_OPTIONS) {
   const [descriptor] = await action.batchPlay(
     [currentToolOptionsDescriptor()],
-    READ_BATCHPLAY_OPTIONS
+    batchOptions
   );
-  return { currentToolOptions: descriptor?.currentToolOptions ?? null };
+  return { currentToolOptions: brushActionJson(descriptor?.currentToolOptions ?? null) };
+}
+
+// A modal's completion is authoritative even on hosts that discard the
+// callback return. Capture the receipt inside the callback, but expose it
+// only after executeAsModal itself has resolved successfully.
+async function executeModalWithResult(callback, options) {
+  let result;
+  let returned = false;
+  await core.executeAsModal(async executionContext => {
+    assertModalNotCancelled(executionContext);
+    result = await callback(executionContext);
+    assertModalNotCancelled(executionContext);
+    returned = true;
+  }, options);
+  if (!returned) throw new Error('uxp_modal_completion_unverified');
+  return result;
+}
+
+function assertModalNotCancelled(executionContext) {
+  if (executionContext?.isCancelled === true) throw new Error('uxp_modal_cancelled');
 }
 
 function selectPaintbrushToolDescriptor() {
@@ -1387,12 +1509,17 @@ async function preflightStrokeToolsModal(strokes) {
   )];
   const readiness = [];
   for (const name of names) {
-    const selected = await action.batchPlay(
-      [selectStrokeToolDescriptor(name)],
-      { synchronousExecution: true }
-    );
-    if (!selected?.length || selected.some(item => item?._obj === 'error'))
-      throw new Error(`paint_tool_not_ready:${name}: native selection was not confirmed`);
+    if (!STROKE_TOOL_REFS[name]) throw new Error(`paint_tool_not_ready:${name}: unsupported stroke mechanism`);
+    // An already-active brush must not be selected again: Photoshop may
+    // restore its saved preset, discarding the chosen watercolor settings.
+    if (app.currentTool?.id !== STROKE_TOOL_REFS[name]) {
+      const selected = await action.batchPlay(
+        [selectStrokeToolDescriptor(name)],
+        { synchronousExecution: true }
+      );
+      if (!selected?.length || selected.some(item => item?._obj === 'error'))
+        throw new Error(`paint_tool_not_ready:${name}: native selection was not confirmed`);
+    }
     const [descriptor] = await action.batchPlay(
       [currentToolOptionsDescriptor()],
       { synchronousExecution: true }
@@ -1422,15 +1549,16 @@ async function applyBrushSettingsModal(settings = {}, options = {}) {
   // A stamp already has a verified selected preset. Re-selecting the Brush Tool
   // on some hosts restores its older saved preset even when the subsequent
   // currentToolOptions readback omits the brush name.
-  if (options.activateBrushTool !== false) {
-    await action.batchPlay([selectPaintbrushToolDescriptor()], { synchronousExecution: true });
+  if (options.activateBrushTool !== false && app.currentTool?.id !== STROKE_TOOL_REFS.BRUSH) {
+    const selected = await action.batchPlay([selectPaintbrushToolDescriptor()], { synchronousExecution: true });
+    if (selected?.some(item => item?._obj === 'error')) throw new Error('brush_tool_selection_failed');
   }
   const [descriptor] = await action.batchPlay(
     [currentToolOptionsDescriptor()],
     { synchronousExecution: true }
   );
   const toolOptions = descriptor?.currentToolOptions
-    ? JSON.parse(JSON.stringify(descriptor.currentToolOptions))
+    ? brushActionJson(descriptor.currentToolOptions)
     : null;
   const brush = toolOptions?.brush;
   if (!toolOptions || typeof toolOptions !== 'object' || !brush || typeof brush !== 'object') {
@@ -1449,6 +1577,12 @@ async function applyBrushSettingsModal(settings = {}, options = {}) {
     spacing: formatOf(value?.spacing),
   });
   const beforeFormat = nativeFormat(brush);
+  // Native computedBrush and dTips descriptors use different representations.
+  // Preserve a genuinely observed unit object instead of coercing it to a
+  // number (the cat run lost roundness readback after that coercion).
+  const writeNativeNumber = (current, value) => current && typeof current === 'object'
+    && typeof current._unit === 'string' && typeof current._value === 'number'
+    ? { ...current, _value: Number(value) } : Number(value);
 
   if (settings.size !== undefined) {
     brush.diameter = { _unit: 'pixelsUnit', _value: Number(settings.size) };
@@ -1458,16 +1592,14 @@ async function applyBrushSettingsModal(settings = {}, options = {}) {
     // an unrelated brush.hardness field cannot be verified by that readback.
     // Preserve legacy hardness only where it is the actually observed key.
     if (Object.prototype.hasOwnProperty.call(brush, 'dtipsHardness'))
-      brush.dtipsHardness = Number(settings.hardness);
-    else brush.hardness = Number(settings.hardness);
+      brush.dtipsHardness = writeNativeNumber(brush.dtipsHardness, settings.hardness);
+    else brush.hardness = writeNativeNumber(brush.hardness, settings.hardness);
   }
   if (settings.angle !== undefined) {
     brush.angle = { _unit: 'angleUnit', _value: Number(settings.angle) };
   }
   if (settings.roundness !== undefined) {
-    // Same representation rule as hardness: roundness is a plain numeric
-    // value in currentToolOptions.
-    brush.roundness = Number(settings.roundness);
+    brush.roundness = writeNativeNumber(brush.roundness, settings.roundness);
   }
   if (settings.spacing !== undefined) {
     brush.spacing = { _unit: 'percentUnit', _value: Number(settings.spacing) };
@@ -1558,7 +1690,7 @@ async function writeBrushSettings(params = {}) {
   );
 }
 
-async function selectBrushPreset(params = {}) {
+async function selectBrushPreset(params = {}, probeBoundary = null, captureProbeOptions = null) {
   const name = String(params.name ?? '').trim();
   if (!name) throw new Error('name is required');
   // Some Photoshop builds omit preset names from currentToolOptions. Observe
@@ -1569,6 +1701,7 @@ async function selectBrushPreset(params = {}) {
   let observing = true;
   let snapshot;
   let independentPreset = null;
+  let independentSnapshot = null;
   const diagnostics = { select_response_types: [], notification_events: [],
     current_tool_option_keys: [], brush_option_keys: [], independent_readback: null };
   const optionKeys = descriptor => {
@@ -1609,7 +1742,9 @@ async function selectBrushPreset(params = {}) {
       catch { /* Effective-state readback remains available without events. */ }
     }
     const returned = await core.executeAsModal(
-      async () => {
+      async (executionContext) => {
+      assertModalNotCancelled(executionContext);
+      probeBoundary?.();
       const responses = await action.batchPlay(
         [
           // Switching tools may restore that tool's saved preset. Select the tool
@@ -1628,6 +1763,8 @@ async function selectBrushPreset(params = {}) {
       const failure = responses.find(response => response?._obj === 'error');
       if (failure) throw new Error(failure.message ?? 'brush_preset_select_failed');
       snapshot = await snapshotBrushSettings({ synchronousExecution: true });
+      if (captureProbeOptions) captureProbeOptions(await snapshotBrushOptionsRaw({ synchronousExecution: true }));
+      assertModalNotCancelled(executionContext);
       return snapshot;
     },
     { commandName: 'MCP Select Brush Preset' }
@@ -1640,25 +1777,30 @@ async function selectBrushPreset(params = {}) {
     // neither path retries selection or mutates document/layer pixels.
     if (!current.preset && listenerInstalled && !observedSelection)
       await Promise.race([brushSelectObserved, new Promise(resolve => setTimeout(resolve, 500))]);
-    if (!current.preset && !observedSelection) {
-      try {
-        const [raw] = await action.batchPlay([currentToolOptionsDescriptor()], READ_BATCHPLAY_OPTIONS);
-        optionKeys(raw);
-        const readback = normalizeBrushSettingsDescriptor(raw);
-        independentPreset = readback.preset ?? null;
-        diagnostics.independent_readback = { preset: readback.preset ?? null,
-          observed_fields: Array.isArray(readback.observed_fields) ? readback.observed_fields.slice(0, 20) : [] };
-      } catch (error) {
-        diagnostics.independent_readback = { preset: null,
-          error: String(error?.message ?? error).slice(0, 160) };
-      }
+    // A notification or the first modal snapshot is not a reason to skip
+    // the independent post-modal observation. It may contradict that earlier
+    // evidence (e.g. a delayed selection or changed active brush).
+    try {
+      const [raw] = await action.batchPlay([currentToolOptionsDescriptor()], READ_BATCHPLAY_OPTIONS);
+      optionKeys(raw);
+      const readback = normalizeBrushSettingsDescriptor(raw);
+      independentSnapshot = readback;
+      independentPreset = readback.preset ?? null;
+      diagnostics.independent_readback = { preset: readback.preset ?? null,
+        identity_status: readback.preset_identity?.status ?? 'unavailable',
+        observed_fields: Array.isArray(readback.observed_fields) ? readback.observed_fields.slice(0, 20) : [] };
+    } catch (error) {
+      diagnostics.independent_readback = { preset: null,
+        error: String(error?.message ?? error).slice(0, 160) };
     }
     const identities = [current.preset, observedSelection, independentPreset].filter(Boolean);
-    const conflictingEvidence = conflictingSelectNotifications || new Set(identities).size > 1;
+    const conflictingEvidence = conflictingSelectNotifications || current.preset_identity?.status === 'conflicting'
+      || diagnostics.independent_readback?.identity_status === 'conflicting' || new Set(identities).size > 1;
     // Two native identity sources disagreeing is not confirmation of either.
     // Guard must refuse the pass rather than painting with a guessed preset.
     const preset = conflictingEvidence ? null : current.preset ?? observedSelection ?? independentPreset;
-    return { ok: true, preset: preset ?? null, settings: current.settings,
+    const effective = independentSnapshot ?? current;
+    return { ok: true, preset: preset ?? null, settings: effective.settings, brush_tip: effective.brush_tip,
       preset_verification: { source: conflictingEvidence ? 'conflicting_evidence'
         : current.preset ? 'current_tool_options'
         : observedSelection ? 'photoshop_select_notification'
@@ -1761,7 +1903,7 @@ async function selectVerifiedPaintLayerModal(doc, layerId) {
   const responses = await action.batchPlay(
     [selectLayerByIdDescriptor(layerId)], { synchronousExecution: true }
   );
-  if (!Array.isArray(responses) || responses.some(row => row?._obj === 'error')) {
+  if (!Array.isArray(responses) || responses.length !== 1 || !responses[0] || responses[0]._obj === 'error') {
     throw new Error('paint_target_layer_unverified:native_select_failed');
   }
   const active = Array.from(doc.activeLayers ?? []);
@@ -2205,7 +2347,7 @@ function provenNativeHistorySteps(before, after) {
   return after.index - before.index;
 }
 
-async function createLayerMutation(params = {}) {
+async function createLayerMutation(params = {}, probeBoundary = null) {
   const aboveLayerId = Number.isInteger(params.above_layer_id) && params.above_layer_id > 0
     ? params.above_layer_id
     : null;
@@ -2215,8 +2357,9 @@ async function createLayerMutation(params = {}) {
   if (aboveLayerId != null && belowLayerId != null) {
     throw new Error('Provide only one of above_layer_id or below_layer_id');
   }
-  return core.executeAsModal(
+  return executeModalWithResult(
     async () => {
+      probeBoundary?.();
       const prepared = await prepareLayerMutation(params, 'create_layer');
       const { doc, originalActiveLayerId } = prepared;
       const explicitTargetId = aboveLayerId ?? belowLayerId;
@@ -3088,7 +3231,6 @@ async function applyVerifiedBatchBrushStyle(style) {
 
 async function restoreBatchBrushStyle(baseline, current, dirty = false) {
   if (!baseline || (!dirty && sameCoreBrushStyle(baseline, current))) return;
-  await action.batchPlay([selectPaintbrushToolDescriptor()], { synchronousExecution: true });
   // Restoration needs the same native readback guarantee as preparation:
   // a resolved setter can leave Photoshop using the last stroke's opacity.
   await applyVerifiedBatchBrushStyle(batchBrushStyle(baseline, {}));
@@ -3142,7 +3284,224 @@ async function selectStrokeMaskChannelModal(doc, targetLayerId) {
   if (!result[0] || result[0]._obj === 'error') throw new Error('mask_channel_selection_failed');
 }
 
-async function paintStrokesBatch(params = {}) {
+async function prepareFootprintBrush(binding, doc, probeBoundary = null) {
+  if (!binding) return;
+  if (typeof binding.profile_id !== 'string' || typeof binding.requested_preset !== 'string'
+    || !binding.raw_options?.currentToolOptions?.brush) throw new Error('brush_footprint_binding_invalid');
+  const witness = documentInstanceWitness(doc.id);
+  const assertDocument = () => {
+    probeBoundary?.();
+    if (!witness || app.activeDocument?.id !== doc.id
+      || !sameProbeDescriptor(witness, documentInstanceWitness(doc.id))) throw new Error('brush_footprint_document_changed');
+  };
+  assertDocument();
+  const inventory = await snapshotBrushPresets({ query: binding.requested_preset, limit: 10000 });
+  if (inventory.truncated || inventory.presets.filter(name => name === binding.requested_preset).length !== 1)
+    throw new Error('brush_footprint_candidate_ambiguous');
+  const current = await snapshotBrushOptionsRaw().catch(() => null);
+  if (app.currentTool?.id !== STROKE_TOOL_REFS.BRUSH || !sameProbeDescriptor(current, binding.raw_options)) {
+    assertDocument();
+    // During a probe this is drift in the very candidate being measured,
+    // not permission to silently replace it with another selection.
+    if (probeBoundary) throw new Error('brush_footprint_configuration_changed');
+    const selection = await selectBrushPreset({ name: binding.requested_preset }, assertDocument);
+    if (!selection?.ok || selection.preset_verification?.source === 'conflicting_evidence'
+      || (selection.preset && selection.preset !== binding.requested_preset)) throw new Error('brush_footprint_selection_conflict');
+  }
+  assertDocument();
+  await assertFootprintConfiguration(binding, false);
+}
+
+async function assertFootprintConfiguration(binding, allowStyleOverride, batchOptions = READ_BATCHPLAY_OPTIONS) {
+  if (!binding) return;
+  const observed = await snapshotBrushOptionsRaw(batchOptions);
+  const identity = normalizeBrushSettingsDescriptor(observed);
+  if (app.currentTool?.id !== STROKE_TOOL_REFS.BRUSH || identity.preset_identity?.status === 'conflicting'
+    || (identity.preset && identity.preset !== binding.requested_preset)) throw new Error('brush_footprint_configuration_conflict');
+  const comparable = raw => {
+    if (!allowStyleOverride) return raw;
+    const clone = JSON.parse(JSON.stringify(raw));
+    delete clone.currentToolOptions.brush.diameter;
+    delete clone.currentToolOptions.opacity;
+    delete clone.currentToolOptions.flow;
+    return clone;
+  };
+  if (!sameProbeDescriptor(comparable(observed), comparable(binding.raw_options)))
+    throw new Error('brush_footprint_configuration_changed');
+  return footprintStrokeMode(observed);
+}
+
+function footprintStrokeMode(raw) {
+  const normalized = normalizeBrushSettingsDescriptor(raw);
+  return Object.fromEntries(['size', 'opacity', 'flow'].map(key => [key,
+    normalized.observed_fields.includes(key) ? normalized.settings[key] : null]));
+}
+
+function footprintModeEvidence(binding, modes, kind, captureProbeModes = false) {
+  const configurationMode = footprintStrokeMode(binding.raw_options);
+  const keys = Object.keys(configurationMode);
+  const validMode = mode => mode && keys.every(key => Number.isFinite(mode[key]));
+  const suppliedSamples = binding.sample_modes?.[kind];
+  const sampleModes = Array.isArray(suppliedSamples) && suppliedSamples.every(validMode) ? suppliedSamples : [];
+  const ranges = Object.fromEntries(keys.map(key => {
+    const values = modes.map(mode => mode[key]);
+    return [key, values.length && values.every(Number.isFinite)
+      ? { min: Math.min(...values), max: Math.max(...values) } : null];
+  }));
+  const complete = modes.length > 0 && modes.every(validMode);
+  // A probe sheet exercises several correlated parameter tuples. A range
+  // overlap alone cannot prove that a particular tuple occurred on the sheet.
+  const matches = complete && sampleModes.length > 0 && modes.every(mode => sampleModes.some(sample => keys.every(key => mode[key] === sample[key])));
+  return { configuration_mode: configurationMode, sample: sampleModes.length === 1 ? sampleModes[0] : null,
+    sample_modes: sampleModes, sample_mode_source: sampleModes.length ? 'native-probe-readback' : 'unavailable',
+    applied_ranges: ranges, mode_relation: !complete || !sampleModes.length ? 'unverified' : matches ? 'matches-sample' : 'changed',
+    ...(captureProbeModes && complete ? { applied_modes: [...new Map(modes.map(mode => [JSON.stringify(mode), mode])).values()] } : {}),
+    artistic_result: 'not-assessed', individual_marks: 'not-assessed',
+    review_guidance: matches ? 'Assess the actual mark at the existing canvas review.' : 'Configuration remains valid; the altered or unverified mode has not been visually assessed. Use the existing canvas review, not a mandatory new probe.' };
+}
+
+// Native-resolution raster evidence inside the same History transaction as
+// the marks. Compare RGBA, not merely alpha or layer bounds: painting on an
+// already opaque layer can change only RGB. Never infer pixels from a receipt.
+const FOOTPRINT_TILE_SIZE = 512;
+const FOOTPRINT_MEMORY_PIXELS = 1024 * 1024;
+
+function verifiedFootprintBounds(raw) {
+  if (!raw || !['left', 'top', 'right', 'bottom'].every(key => typeof raw[key] === 'number'
+    || typeof raw[key]?._value === 'number' || typeof raw[key]?.value === 'number')) return null;
+  const bounds = normalizedBounds(raw);
+  return Object.values(bounds).every(Number.isFinite) && bounds.right >= bounds.left && bounds.bottom >= bounds.top ? bounds : null;
+}
+
+function footprintCoverage(target) {
+  const { doc, targetLayerId, width, height } = target;
+  if (app.activeDocument?.id !== doc.id || !Number.isSafeInteger(width) || !Number.isSafeInteger(height)
+    || width <= 0 || height <= 0 || !Number.isSafeInteger(width * height))
+    throw new Error('brush_footprint_target_pixel_readback_unavailable');
+  const layer = findLayerByIdDom(doc, targetLayerId);
+  const bounds = verifiedFootprintBounds(layer?.boundsNoEffects);
+  if (!bounds)
+    throw new Error('brush_footprint_target_pixel_readback_unavailable');
+  const coverage = { left: Math.max(0, Math.floor(bounds.left)), top: Math.max(0, Math.floor(bounds.top)),
+    right: Math.min(width, Math.ceil(bounds.right)), bottom: Math.min(height, Math.ceil(bounds.bottom)) };
+  return coverage.right > coverage.left && coverage.bottom > coverage.top ? coverage : null;
+}
+
+function intersectFootprintBounds(a, b) {
+  if (!a || !b) return null;
+  const c = { left: Math.max(a.left, b.left), top: Math.max(a.top, b.top),
+    right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) };
+  return c.right > c.left && c.bottom > c.top ? c : null;
+}
+
+function* footprintTiles(bounds, target) {
+  if (!bounds) return;
+  for (let y = Math.floor(bounds.top / FOOTPRINT_TILE_SIZE) * FOOTPRINT_TILE_SIZE; y < bounds.bottom; y += FOOTPRINT_TILE_SIZE)
+    for (let x = Math.floor(bounds.left / FOOTPRINT_TILE_SIZE) * FOOTPRINT_TILE_SIZE; x < bounds.right; x += FOOTPRINT_TILE_SIZE)
+      yield { key: `${x}-${y}`, bounds: { left: x, top: y, right: Math.min(target.width, x + FOOTPRINT_TILE_SIZE), bottom: Math.min(target.height, y + FOOTPRINT_TILE_SIZE) } };
+}
+
+async function readFootprintTile(target, coverage, tile) {
+  const { doc, targetLayerId } = target;
+  const requested = intersectFootprintBounds(coverage, tile);
+  if (!requested) return { bounds: null, bytes: new Uint8Array(0), components: 4 };
+  if (app.activeDocument?.id !== doc.id || !findLayerByIdDom(doc, targetLayerId))
+    throw new Error('brush_footprint_target_pixel_readback_unavailable');
+  let image;
+  try {
+    const result = await photoshop.imaging.getPixels({ documentID: doc.id, layerID: targetLayerId,
+      sourceBounds: requested, colorSpace: 'RGB', componentSize: 8, applyAlpha: false });
+    image = result?.imageData;
+    // Adobe Imaging API explicitly trims regions without pixel data. A
+    // valid native level-0 subset is positioned in document coordinates;
+    // outside it the requested layer has no pixels. Never substitute an
+    // arbitrary origin or accept a missing/failed read as transparency.
+    const actual = verifiedFootprintBounds(result?.sourceBounds);
+    if (!image || result.level !== 0 || !actual || !Object.values(actual).every(Number.isInteger)
+      || actual.left < requested.left || actual.top < requested.top || actual.right > requested.right || actual.bottom > requested.bottom
+      || actual.right - actual.left !== image.width || actual.bottom - actual.top !== image.height
+      || image.componentSize !== 8 || ![3, 4].includes(image.components)) throw new Error('brush_footprint_target_pixel_readback_unavailable');
+    const bytes = await image.getData({ chunky: true });
+    if (Object.prototype.toString.call(bytes) !== '[object Uint8Array]' || bytes.length !== image.width * image.height * image.components)
+      throw new Error('brush_footprint_target_pixel_readback_unavailable');
+    return { bounds: bytes.length ? actual : null, bytes: new Uint8Array(bytes), components: image.components };
+  } finally { image?.dispose(); }
+}
+
+// Keep only a bounded small-layer snapshot in RAM. For larger coverage, spool
+// exact native RGBA tiles to plugin-private temporary files, not the canvas or
+// the user's project. No lossy digest, radius estimate or full raster buffer.
+async function readFootprintTargetPixels(target, executionContext) {
+  const coverage = footprintCoverage(target);
+  const tiles = new Map();
+  let folder;
+  const files = [];
+  const cleanup = async () => {
+    while (files.length) { await files[files.length - 1].delete(); files.pop(); }
+    if (folder) { await folder.delete(); folder = null; }
+  };
+  try {
+    const disk = coverage && (coverage.right - coverage.left) * (coverage.bottom - coverage.top) > FOOTPRINT_MEMORY_PIXELS;
+    if (disk) {
+      const temp = await localFileSystem.getTemporaryFolder();
+      folder = await temp.createFolder(`paintpilot-footprint-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    }
+    for (const tile of footprintTiles(coverage, target)) {
+      assertModalNotCancelled(executionContext);
+      const sample = await readFootprintTile(target, coverage, tile.bounds);
+      if (disk && sample.bytes.length) {
+        const file = await folder.createFile(`${tile.key}.rgba`, { overwrite: false });
+        files.push(file);
+        await file.write(sample.bytes.buffer, { format: require('uxp').storage.formats.binary });
+        tiles.set(tile.key, { bounds: sample.bounds, components: sample.components, file });
+      } else tiles.set(tile.key, sample);
+    }
+    return { coverage, tiles, cleanup };
+  } catch (error) { await cleanup(); throw error; }
+}
+
+function footprintChangedPixels(before, after) {
+  const bounds = [before.bounds, after.bounds].filter(Boolean);
+  const union = bounds.length ? { left: Math.min(...bounds.map(b => b.left)), top: Math.min(...bounds.map(b => b.top)),
+    right: Math.max(...bounds.map(b => b.right)), bottom: Math.max(...bounds.map(b => b.bottom)) } : null;
+  const offset = (sample, x, y) => {
+    const b = sample.bounds;
+    return b && x >= b.left && x < b.right && y >= b.top && y < b.bottom
+      ? ((y - b.top) * (b.right - b.left) + x - b.left) * sample.components : -1;
+  };
+  const alpha = (sample, i) => i < 0 ? 0 : sample.components === 3 ? 255 : sample.bytes[i + 3];
+  let changed = 0;
+  if (union) for (let y = union.top; y < union.bottom; y++) for (let x = union.left; x < union.right; x++) {
+    const a = offset(before, x, y), b = offset(after, x, y);
+    const aa = alpha(before, a), ba = alpha(after, b);
+    if (aa !== ba || (aa > 0 && (before.bytes[a] !== after.bytes[b] || before.bytes[a + 1] !== after.bytes[b + 1] || before.bytes[a + 2] !== after.bytes[b + 2]))) changed++;
+  }
+  return changed;
+}
+
+async function footprintTargetPixelEvidence(before, target, executionContext) {
+  const after = footprintCoverage(target);
+  const empty = { bounds: null, bytes: new Uint8Array(0), components: 4 };
+  let changed = 0;
+  const compare = async tile => {
+    assertModalNotCancelled(executionContext);
+    const stored = before.tiles.get(tile.key);
+    let sample = stored ?? empty;
+    if (stored?.file) {
+      const bytes = new Uint8Array(await stored.file.read({ format: require('uxp').storage.formats.binary }));
+      if (bytes.length !== (stored.bounds.right - stored.bounds.left) * (stored.bounds.bottom - stored.bounds.top) * stored.components)
+        throw new Error('brush_footprint_target_pixel_readback_unavailable');
+      sample = { ...stored, bytes };
+    }
+    changed += footprintChangedPixels(sample, await readFootprintTile(target, after, tile.bounds));
+  };
+  for (const tile of footprintTiles(before.coverage, target)) await compare(tile);
+  for (const tile of footprintTiles(after, target)) if (!before.tiles.has(tile.key)) await compare(tile);
+  return { protocol: 'photoshop.footprint.target_pixels.v1', target_status: changed ? 'changed' : 'no-effect', target_changed_pixels: changed, component_size: 8,
+    document_width: target.width, document_height: target.height, tile_size: FOOTPRINT_TILE_SIZE };
+}
+
+async function paintStrokesBatch(params = {}, probeBoundary = null, probeConfiguration = null) {
   const strokes = Array.isArray(params.strokes) ? params.strokes : [];
   if (strokes.length < 1) throw new Error('strokes must be a non-empty array');
   const maskPainting = params.paint_target === 'layer-mask';
@@ -3154,20 +3513,30 @@ async function paintStrokesBatch(params = {}) {
   }
   const target = await preparePaintTarget(params, 'paint_strokes');
   const { doc, targetLayerId, targetDescriptor, originalLayerId, resolution } = target;
+  const footprint = params.footprint_binding;
+  const configuration = footprint ?? probeConfiguration;
+  if (footprint && (maskPainting || strokes.some(stroke => String(stroke.tool ?? 'BRUSH').toUpperCase() !== 'BRUSH')))
+    throw new Error('brush_footprint_requires_raster_brush_strokes');
   if (target.width == null || target.height == null) throw new Error('paint_strokes document geometry unavailable');
   for (const [index, stroke] of strokes.entries()) {
     for (const point of bezierCriticalPoints(stroke.points ?? [], Boolean(stroke.closed))) {
       assertCanvasPoint(point, `strokes[${index}].curve`, target.width, target.height);
     }
   }
-  return core.executeAsModal(
+  await prepareFootprintBrush(configuration, doc, probeBoundary);
+  return executeModalWithResult(
     async (executionContext) => {
+      probeBoundary?.();
       // Validate every requested Photoshop stroke mechanism before history is
       // suspended and before stroke #1 can alter pixels. This prevents a mixed
       // batch from discovering that a later mechanism is not ready only after
       // earlier strokes have already rendered.
       const strokeToolReadiness = await preflightStrokeToolsModal(strokes);
-      const originalColor = maskPainting ? currentForegroundRgb() : null;
+      if (configuration) {
+        if (app.activeDocument?.id !== doc.id) throw new Error('brush_footprint_document_changed');
+        await assertFootprintConfiguration(configuration, false, { synchronousExecution: true });
+      }
+      const originalColor = currentForegroundRgb();
       const originalChannels = maskPainting ? Array.from(doc.activeChannels ?? []) : null;
       const suspensionId = await executionContext.hostControl.suspendHistory({
         documentID: doc.id,
@@ -3177,8 +3546,12 @@ async function paintStrokesBatch(params = {}) {
       let brushBaseline = null;
       let brushState = null;
       let brushStateDirty = false;
+      let colorWriteAttempted = false;
       let maskDetails;
+      const appliedModes = [];
+      let footprintBefore;
       try {
+        footprintBefore = footprint ? await readFootprintTargetPixels(target, executionContext) : null;
         if (maskPainting && !originalChannels.length) throw new Error('mask_channel_restore_unavailable');
         if (targetLayerId !== originalLayerId) {
           await selectVerifiedPaintLayerModal(doc, targetLayerId);
@@ -3192,10 +3565,13 @@ async function paintStrokesBatch(params = {}) {
           // work or user interaction may leave another tool active between
           // passes, so BRUSH rendering must establish the Brush Tool before
           // reading/updating brush settings instead of assuming prior tool state.
-          await action.batchPlay(
-            [selectPaintbrushToolDescriptor()],
-            { synchronousExecution: true }
-          );
+          if (app.currentTool?.id !== STROKE_TOOL_REFS.BRUSH) {
+            const selected = await action.batchPlay(
+              [selectPaintbrushToolDescriptor()],
+              { synchronousExecution: true }
+            );
+            if (selected?.some(item => item?._obj === 'error')) throw new Error('brush_tool_selection_failed');
+          }
           const initialBrush = await snapshotBrushSettings({ synchronousExecution: true });
           brushBaseline = { ...initialBrush.settings };
           brushState = { ...brushBaseline };
@@ -3207,8 +3583,10 @@ async function paintStrokesBatch(params = {}) {
           const stroke = strokes[index];
           const strokeToolName = String(stroke.tool ?? 'BRUSH').toUpperCase();
           if (activeStrokeTool !== strokeToolName) {
-            const selected = await action.batchPlay([selectStrokeToolDescriptor(strokeToolName)], { synchronousExecution: true });
-            if (selected?.some(item => item?._obj === 'error')) throw new Error(`paint_tool_not_ready:${strokeToolName}: selection failed`);
+            if (app.currentTool?.id !== STROKE_TOOL_REFS[strokeToolName]) {
+              const selected = await action.batchPlay([selectStrokeToolDescriptor(strokeToolName)], { synchronousExecution: true });
+              if (selected?.some(item => item?._obj === 'error')) throw new Error(`paint_tool_not_ready:${strokeToolName}: selection failed`);
+            }
             activeStrokeTool = strokeToolName;
           }
           const usesBrushSettings = strokeToolName === 'BRUSH';
@@ -3220,6 +3598,7 @@ async function paintStrokesBatch(params = {}) {
           }
           const colorChanged = Boolean(stroke.color && !samePaintColor(cachedColor, stroke.color));
           if (colorChanged) {
+            colorWriteAttempted = true;
             if (hasBrushStroke) brushStateDirty = true;
             setForegroundColorModal(stroke.color);
             cachedColor = {
@@ -3249,7 +3628,12 @@ async function paintStrokesBatch(params = {}) {
             if (!tool) throw new Error(`unsupported UXP stroke tool: ${String(stroke.tool)}`);
             // Tool/color writes may affect channel targeting. Pin the mask immediately before every draw.
             if (maskPainting) await selectStrokeMaskChannelModal(doc, targetLayerId);
+            assertModalNotCancelled(executionContext);
+            probeBoundary?.();
+            const actualMode = await assertFootprintConfiguration(configuration, true, { synchronousExecution: true });
+            assertModalNotCancelled(executionContext);
             await strokeNamedPathModal(doc, pathName, tool, stroke.simulatePressure, createdPath);
+            if (footprint) appliedModes.push(actualMode);
           } finally {
             await deleteNamedPathModal(pathName);
           }
@@ -3258,6 +3642,7 @@ async function paintStrokesBatch(params = {}) {
         // Local overrides must not become the baseline of a later AUTO chunk
         // or painting call. Persistent configuration belongs to set_brush.
         await restoreBatchBrushStyle(brushBaseline, brushState, brushStateDirty);
+        await assertFootprintConfiguration(configuration, false, { synchronousExecution: true });
         brushState = brushBaseline;
         brushStateDirty = false;
         if (originalLayerId != null && originalLayerId !== targetLayerId) {
@@ -3268,11 +3653,28 @@ async function paintStrokesBatch(params = {}) {
         }
         if (maskPainting) doc.activeChannels = originalChannels;
         const paintTarget = paintTargetCompositing(doc, targetLayerId);
-        await executionContext.hostControl.resumeHistory(suspensionId, true);
+        const pixelEvidence = footprint ? await footprintTargetPixelEvidence(footprintBefore, target, executionContext) : null;
+        await footprintBefore?.cleanup();
+        footprintBefore = null;
+        const commit = !pixelEvidence || pixelEvidence.target_status === 'changed';
+        if (!commit && colorWriteAttempted && !maskPainting) {
+          setForegroundColorModal(originalColor);
+          if (!samePaintColor(currentForegroundRgb(), originalColor)) throw new Error('paint_foreground_restore_unverified');
+          await restoreBatchBrushStyle(brushBaseline, brushState, true);
+          await assertFootprintConfiguration(footprint, false, { synchronousExecution: true });
+        }
+        // Once finalization starts its outcome may be ambiguous. Never issue a
+        // second resumeHistory against the same suspension after a thrown call.
+        assertModalNotCancelled(executionContext);
         committed = true;
+        await executionContext.hostControl.resumeHistory(suspensionId, commit);
         return {
-          ok: true,
+          ok: commit,
           stroke_count: strokes.length,
+          executed_stroke_command_count: strokes.length,
+          individual_marks_verified: false,
+          document_id: doc.id,
+          document_instance_witness: documentInstanceWitness(doc.id),
           layer_id: targetLayerId,
           layer_name: String(targetDescriptor.name ?? ''),
           paint_target: paintTarget,
@@ -3280,13 +3682,17 @@ async function paintStrokesBatch(params = {}) {
           document_resolution_dpi: resolution,
           path_coordinate_scale: 1,
           stroke_tool_readiness: strokeToolReadiness,
+          ...(footprint ? { footprint_configuration_verified: true, footprint_profile_id: footprint.profile_id, footprint_mode_evidence: footprintModeEvidence(footprint, appliedModes, 'strokes', !!probeBoundary), footprint_pixel_evidence: pixelEvidence, history_committed: commit } : {}),
           ...(maskPainting ? { ...maskDetails, original_preserved: true, paint_channel: 'layer-mask' } : {}),
         };
       } catch (error) {
         if (!committed) {
           await abortFailedPaintBatch(executionContext, suspensionId, error, [
             ['color', async () => {
-              if (maskPainting && originalColor) { setForegroundColorModal(originalColor); brushStateDirty = true; }
+              if (maskPainting || colorWriteAttempted) {
+                setForegroundColorModal(originalColor); brushStateDirty = true;
+                if (!samePaintColor(currentForegroundRgb(), originalColor)) throw new Error('paint_foreground_restore_unverified');
+              }
             }],
             ['brush', async () => restoreBatchBrushStyle(brushBaseline, brushState, brushStateDirty)],
             ['layer', async () => {
@@ -3300,19 +3706,30 @@ async function paintStrokesBatch(params = {}) {
           ]);
         }
         throw error;
+      } finally {
+        await footprintBefore?.cleanup();
       }
     },
     { commandName: 'MCP Digital Painting' }
   );
 }
 
-async function paintDabsBatch(params = {}) {
+async function paintDabsBatch(params = {}, probeBoundary = null, probeConfiguration = null) {
   const groups = Array.isArray(params.groups) ? params.groups : [];
   if (groups.length < 1) throw new Error('groups must be a non-empty array');
   const target = await preparePaintTarget(params, 'paint_dabs');
   const { doc, targetLayerId, targetDescriptor, originalLayerId, resolution } = target;
-  return core.executeAsModal(
+  const footprint = params.footprint_binding;
+  const configuration = footprint ?? probeConfiguration;
+  await prepareFootprintBrush(configuration, doc, probeBoundary);
+  return executeModalWithResult(
     async (executionContext) => {
+      probeBoundary?.();
+      if (configuration) {
+        if (app.activeDocument?.id !== doc.id) throw new Error('brush_footprint_document_changed');
+        await assertFootprintConfiguration(configuration, false, { synchronousExecution: true });
+      }
+      const originalColor = currentForegroundRgb();
       const suspensionId = await executionContext.hostControl.suspendHistory({
         documentID: doc.id,
         name: 'MCP Paint Dabs',
@@ -3321,11 +3738,18 @@ async function paintDabsBatch(params = {}) {
       let brushBaseline = null;
       let brushState = null;
       let brushStateDirty = false;
+      let colorWriteAttempted = false;
+      const appliedModes = [];
+      let footprintBefore;
       try {
+        footprintBefore = footprint ? await readFootprintTargetPixels(target, executionContext) : null;
         if (targetLayerId !== originalLayerId) {
           await selectVerifiedPaintLayerModal(doc, targetLayerId);
         }
-        await action.batchPlay([selectPaintbrushToolDescriptor()], { synchronousExecution: true });
+        if (app.currentTool?.id !== STROKE_TOOL_REFS.BRUSH) {
+          const selected = await action.batchPlay([selectPaintbrushToolDescriptor()], { synchronousExecution: true });
+          if (selected?.some(item => item?._obj === 'error')) throw new Error('brush_tool_selection_failed');
+        }
         const initialBrush = await snapshotBrushSettings({ synchronousExecution: true });
         brushBaseline = { ...initialBrush.settings };
         brushState = { ...brushBaseline };
@@ -3341,6 +3765,7 @@ async function paintDabsBatch(params = {}) {
           brushState = { ...brushState, ...desiredStyle };
           const colorWritten = Boolean(group.color && !samePaintColor(cachedColor, group.color));
           if (colorWritten) {
+            colorWriteAttempted = true;
             brushStateDirty = true;
             setForegroundColorModal(group.color);
             cachedColor = {
@@ -3365,12 +3790,18 @@ async function paintDabsBatch(params = {}) {
           const pathName = `__MCP_DABS_${Date.now()}_${groupIndex}`;
           const createdPath = await doc.pathItems.add(pathName, points.map(makeUxpDabSubPath));
           try {
+            assertModalNotCancelled(executionContext);
+            probeBoundary?.();
+            const actualMode = await assertFootprintConfiguration(configuration, true, { synchronousExecution: true });
+            assertModalNotCancelled(executionContext);
             await strokeNamedPathModal(doc, pathName, constants.ToolType.BRUSH, false, createdPath);
+            if (footprint) appliedModes.push(actualMode);
           } finally {
             await deleteNamedPathModal(pathName);
           }
         }
         await restoreBatchBrushStyle(brushBaseline, brushState, brushStateDirty);
+        await assertFootprintConfiguration(configuration, false, { synchronousExecution: true });
         brushState = brushBaseline;
         brushStateDirty = false;
         if (originalLayerId != null && originalLayerId !== targetLayerId) {
@@ -3380,11 +3811,27 @@ async function paintDabsBatch(params = {}) {
           );
         }
         const paintTarget = paintTargetCompositing(doc, targetLayerId);
-        await executionContext.hostControl.resumeHistory(suspensionId, true);
+        const pixelEvidence = footprint ? await footprintTargetPixelEvidence(footprintBefore, target, executionContext) : null;
+        await footprintBefore?.cleanup();
+        footprintBefore = null;
+        const commit = !pixelEvidence || pixelEvidence.target_status === 'changed';
+        if (!commit && colorWriteAttempted) {
+          setForegroundColorModal(originalColor);
+          if (!samePaintColor(currentForegroundRgb(), originalColor)) throw new Error('paint_foreground_restore_unverified');
+          await restoreBatchBrushStyle(brushBaseline, brushState, true);
+          await assertFootprintConfiguration(footprint, false, { synchronousExecution: true });
+        }
+        assertModalNotCancelled(executionContext);
         committed = true;
+        await executionContext.hostControl.resumeHistory(suspensionId, commit);
         return {
-          ok: true,
+          ok: commit,
           group_count: groups.length,
+          executed_stroke_command_count: groups.length,
+          individual_marks_verified: false,
+          document_id: doc.id,
+          document_instance_witness: documentInstanceWitness(doc.id),
+          ...(footprint ? { footprint_configuration_verified: true, footprint_profile_id: footprint.profile_id, footprint_mode_evidence: footprintModeEvidence(footprint, appliedModes, 'dabs', !!probeBoundary), footprint_pixel_evidence: pixelEvidence, history_committed: commit } : {}),
           layer_id: targetLayerId,
           layer_name: String(targetDescriptor.name ?? ''),
           paint_target: paintTarget,
@@ -3395,6 +3842,12 @@ async function paintDabsBatch(params = {}) {
       } catch (error) {
         if (!committed) {
           await abortFailedPaintBatch(executionContext, suspensionId, error, [
+            ['color', async () => {
+              if (colorWriteAttempted) {
+                setForegroundColorModal(originalColor); brushStateDirty = true;
+                if (!samePaintColor(currentForegroundRgb(), originalColor)) throw new Error('paint_foreground_restore_unverified');
+              }
+            }],
             ['brush', async () => restoreBatchBrushStyle(brushBaseline, brushState, brushStateDirty)],
             ['layer', async () => {
               if (originalLayerId != null && originalLayerId !== targetLayerId) {
@@ -3404,6 +3857,8 @@ async function paintDabsBatch(params = {}) {
           ]);
         }
         throw error;
+      } finally {
+        await footprintBefore?.cleanup();
       }
     },
     { commandName: 'MCP Paint Dabs' }
@@ -3455,6 +3910,15 @@ async function paintRegions(params = {}) {
   }
 
   const doc = app.activeDocument;
+  if (!doc || doc.id !== activeDocumentId) throw new Error('paint_regions_document_changed');
+  const assertRegionDocument = () => {
+    if (app.activeDocument?.id !== doc.id) throw new Error('paint_regions_document_changed');
+  };
+  const assertRegionTarget = (layerId) => {
+    assertRegionDocument();
+    if (doc.activeLayers.length !== 1 || doc.activeLayers[0]?.id !== layerId)
+      throw new Error('paint_target_layer_unverified:native_readback_mismatch');
+  };
   const originalLayer = Array.from(doc.activeLayers ?? [])[0] ?? null;
   const originalLayerId = originalLayer?.id ?? null;
   if (!Number.isInteger(originalLayerId) || originalLayerId <= 0) {
@@ -3468,10 +3932,12 @@ async function paintRegions(params = {}) {
       Number.isInteger(region?.layerId) && region.layerId > 0
         ? region.layerId
         : originalLayerId;
+    assertRegionDocument();
     const [targetDescriptor] = await action.batchPlay(
       [layerByIdDescriptor(targetId)],
       READ_BATCHPLAY_OPTIONS
     );
+    assertRegionDocument();
     if (!targetDescriptor || targetDescriptor._obj === 'error') {
       throw new Error(`Target layer not found for region ${region?.id || regionIndex}`);
     }
@@ -3506,6 +3972,8 @@ async function paintRegions(params = {}) {
   }
   return core.executeAsModal(
     async (executionContext) => {
+      assertRegionDocument();
+      const outlineColor = regions.some(region => region.render_mode === 'outline') ? currentForegroundRgb() : null;
       const suspensionId = await executionContext.hostControl.suspendHistory({
         documentID: doc.id,
         name: 'MCP Paint Regions',
@@ -3513,7 +3981,6 @@ async function paintRegions(params = {}) {
       const painted = [];
       let committed = false;
       let outlineBaseline, outlineState;
-      const outlineColor = regions.some(region => region.render_mode === 'outline') ? currentForegroundRgb() : null;
       try {
         if (regions.some(region => region.render_mode === 'outline')) {
           await preflightStrokeToolsModal([{ tool: 'BRUSH' }]);
@@ -3521,28 +3988,29 @@ async function paintRegions(params = {}) {
           outlineState = { ...outlineBaseline };
         }
         if (params.replace_contents === true) {
-          const selected = await action.batchPlay([selectLayerByIdDescriptor(targets[0].id), {
+          assertRegionDocument();
+          await selectVerifiedPaintLayerModal(doc, targets[0].id);
+          const selected = await action.batchPlay([{
             _obj: 'select', _target: [{ _ref: 'channel', _enum: 'channel', _value: 'RGB' }],
             _options: { dialogOptions: 'silent' },
           }], { synchronousExecution: true });
-          if (selected.some(result => result?._obj === 'error')) throw new Error('component_rebuild_pixel_target_failed');
-          if (outlineBaseline) await selectVerifiedPaintLayerModal(doc, targets[0].id);
+          if (!Array.isArray(selected) || selected.length !== 1 || !selected[0] || selected[0]._obj === 'error') throw new Error('component_rebuild_pixel_target_failed');
+          assertRegionTarget(targets[0].id);
           if (replacementBounds) await doc.selection.selectRectangle(replacementBounds, constants.SelectionType.REPLACE, 0, false);
           else await doc.selection.selectAll();
+          assertRegionTarget(targets[0].id);
           const cleared = await action.batchPlay([{ _obj: 'delete', _options: { dialogOptions: 'silent' } }], { synchronousExecution: true });
-          if (cleared.some(result => result?._obj === 'error')) throw new Error('component_rebuild_clear_failed');
+          if (!Array.isArray(cleared) || cleared.length !== 1 || !cleared[0] || cleared[0]._obj === 'error') throw new Error('component_rebuild_clear_failed');
           await doc.selection.deselect();
         }
         for (let regionIndex = 0; regionIndex < regions.length; regionIndex++) {
           const region = regions[regionIndex];
           const target = targets[regionIndex];
-          if (target.id !== originalLayerId || regionIndex > 0) {
-            await action.batchPlay(
-              [selectLayerByIdDescriptor(target.id)],
-              { synchronousExecution: true }
-            );
-          }
-          if (region.render_mode === 'outline') await selectVerifiedPaintLayerModal(doc, target.id);
+          // This verified selection is shared by fill and outline. Do not
+          // issue a preliminary unverified select for the same region.
+          // The earlier rebuild selection (when present) guards the clear.
+          assertRegionDocument();
+          await selectVerifiedPaintLayerModal(doc, target.id);
           const subpaths = region.contours.map(makeUxpRegionSubPath);
           const pathName = `__MCP_REGION_${Date.now()}_${regionIndex}`;
           const outlinePath = await doc.pathItems.add(pathName, subpaths);
@@ -3552,9 +4020,15 @@ async function paintRegions(params = {}) {
               else await doc.selection.deselect();
               setForegroundColorModal(region.color);
               outlineState = (await applyVerifiedBatchBrushStyle({ size: region.stroke_size, opacity: region.opacity, flow: region.stroke_flow ?? 100 })).settings;
+              assertRegionTarget(target.id);
               await strokeNamedPathModal(doc, pathName, constants.ToolType.BRUSH, false, outlinePath);
             } else {
-            await action.batchPlay(
+            // A successful descriptor response can still leave the old
+            // selection (or no selection). Establish an empty baseline.
+            if (doc.selection.bounds) await doc.selection.deselect();
+            if (doc.selection.bounds) throw new Error('paint_region_selection_failed:stale_selection');
+            assertRegionTarget(target.id);
+            const selectionResult = await action.batchPlay(
               [{
                 _obj: 'set',
                 _target: [{ _property: 'selection', _ref: 'channel' }],
@@ -3565,13 +4039,16 @@ async function paintRegions(params = {}) {
               }],
               { synchronousExecution: true }
             );
+            if (!Array.isArray(selectionResult) || selectionResult.length !== 1 || !selectionResult[0] || selectionResult[0]._obj === 'error') throw new Error('paint_region_selection_failed');
+            if (!doc.selection.bounds) throw new Error('paint_region_selection_failed:empty_selection');
             if (replacementBounds) {
               await doc.selection.selectRectangle(replacementBounds, constants.SelectionType.INTERSECT, 0, false);
               // Empty intersection means no selection: an unrestricted fill
               // would damage the whole layer. Skip it instead.
               if (!doc.selection.bounds) continue;
             }
-            await action.batchPlay(
+            assertRegionTarget(target.id);
+            const fillResult = await action.batchPlay(
               [{
                 _obj: 'fill',
                 using: { _enum: 'fillContents', _value: 'color' },
@@ -3587,11 +4064,13 @@ async function paintRegions(params = {}) {
               }],
               { synchronousExecution: true }
             );
+            if (!Array.isArray(fillResult) || fillResult.length !== 1 || !fillResult[0] || fillResult[0]._obj === 'error') throw new Error('paint_region_fill_failed');
             await doc.selection.deselect();
             }
           } finally {
             try { await doc.selection.deselect(); } catch {}
             try {
+              assertRegionDocument();
               await action.batchPlay(
                 [{
                   _obj: 'delete',
@@ -3612,20 +4091,18 @@ async function paintRegions(params = {}) {
             opacity: Number(region.opacity),
           });
         }
-        if (originalLayerId != null) {
-          await action.batchPlay(
-            [selectLayerByIdDescriptor(originalLayerId)],
-            { synchronousExecution: true }
-          );
-        }
+        assertRegionDocument();
+        if (originalLayerId != null) await selectVerifiedPaintLayerModal(doc, originalLayerId);
         if (outlineColor) setForegroundColorModal(outlineColor);
         await restoreBatchBrushStyle(outlineBaseline, outlineState, Boolean(outlineColor));
-        await executionContext.hostControl.resumeHistory(suspensionId, true);
         committed = true;
+        await executionContext.hostControl.resumeHistory(suspensionId, true);
         return {
           ok: true,
           region_count: regions.length,
           painted_regions: painted,
+          document_id: doc.id,
+          document_instance_witness: documentInstanceWitness(doc.id),
           coordinate_space: 'canvas_pixels',
           document_resolution_dpi: resolution,
           path_coordinate_scale: 1,
@@ -3633,25 +4110,17 @@ async function paintRegions(params = {}) {
           replacement_bounds: replacementBounds,
         };
       } catch (error) {
-        if (!committed && outlineBaseline) {
+        if (!committed) {
           await abortFailedPaintBatch(executionContext, suspensionId, error, [
             ['color', async () => { if (outlineColor) setForegroundColorModal(outlineColor); }],
             ['brush', () => restoreBatchBrushStyle(outlineBaseline, outlineState, true)],
+            ['layer', async () => {
+              assertRegionDocument();
+              if (originalLayerId != null) await selectVerifiedPaintLayerModal(doc, originalLayerId);
+            }],
           ]);
         }
-        if (!committed) {
-          try { await executionContext.hostControl.resumeHistory(suspensionId, false); } catch {}
-        }
         throw error;
-      } finally {
-        if (originalLayerId != null) {
-          try {
-            await action.batchPlay(
-              [selectLayerByIdDescriptor(originalLayerId)],
-              { synchronousExecution: true }
-            );
-          } catch {}
-        }
       }
     },
     { commandName: 'MCP Paint Regions' }
@@ -3828,7 +4297,7 @@ async function encodePreviewPixels(documentId, sourceBounds, targetSize) {
   }
 }
 
-async function capturePreview(params = {}) {
+async function capturePreview(params = {}, probeBoundary = null) {
   const requestedId = Number.isInteger(params.document_id) && params.document_id > 0
     ? params.document_id
     : undefined;
@@ -3860,8 +4329,9 @@ async function capturePreview(params = {}) {
       )
     : null;
 
-  return core.executeAsModal(
+  return executeModalWithResult(
     async () => {
+      probeBoundary?.();
       const whole = await encodePreviewPixels(documentId, wholeBounds, wholeTarget);
       const focus = focusRegion && focusTarget
         ? {
@@ -4161,7 +4631,7 @@ function structuredDocumentResult(document, extra = {}) {
   };
 }
 
-async function createDocumentMutation(params = {}) {
+async function createDocumentMutation(params = {}, probeLifecycle = null) {
   const width = Number(params.width);
   const height = Number(params.height);
   const resolution = Number(params.resolution ?? 72);
@@ -4181,9 +4651,12 @@ async function createDocumentMutation(params = {}) {
     throw new Error(`unsupported create_document color mode: ${colorMode}`);
   }
 
-  const beforeIds = new Set(Array.from(app.documents).map(document => Number(document.id)));
   let createdResult;
-  return core.executeAsModal(async () => {
+  return core.executeAsModal(async (executionContext) => {
+    assertModalNotCancelled(executionContext);
+    if (probeLifecycle) await probeLifecycle.beforeCreate();
+    assertModalNotCancelled(executionContext);
+    const beforeIds = new Set(Array.from(app.documents).map(document => Number(document.id)));
     const document = await app.documents.add({
       width,
       height,
@@ -4198,6 +4671,10 @@ async function createDocumentMutation(params = {}) {
     const newDocuments = Array.from(app.documents).filter(candidate => !beforeIds.has(Number(candidate.id)));
     const created = Number.isInteger(Number(document?.id)) && Number(document.id) > 0 && !beforeIds.has(Number(document.id))
       ? document : newDocuments.length === 1 ? newDocuments[0] : null;
+    // Preserve the owned sheet identity even if the host rejects modal
+    // completion after creation. Never infer it from a later active tab.
+    if (created && probeLifecycle) probeLifecycle.created(created.id, documentInstanceWitness(created.id));
+    assertModalNotCancelled(executionContext);
     const result = structuredDocumentResult(created, {
       operation: 'create_document', requested: { width, height, resolution, colorMode },
     });
@@ -4621,41 +5098,310 @@ async function importBrushPackAsset(params = {}) {
   };
 }
 
+// Capture only a restorable baseline. A nameless active preset is not safely
+// restorable merely by reapplying its size, flow and hardness.
+async function captureMediaProbeBaseline() {
+  const doc = app.activeDocument;
+  const witness = doc && documentInstanceWitness(doc.id);
+  const state = doc && snapshotPersistenceState(doc);
+  const raw = await snapshotBrushOptionsRaw();
+  const brush = normalizeBrushSettingsDescriptor(raw);
+  const color = currentForegroundRgb();
+  if (!doc || !witness || !state?.selection_observed || state.active_tool_id !== STROKE_TOOL_REFS.BRUSH
+    || !brush.preset || !app.foregroundColor?.rgb
+    || !Object.values(color).every(Number.isFinite)) {
+    throw new Error('brush_probe_baseline_unverified: original document, tool, selection, color and preset must be observed before switching presets');
+  }
+  const inventory = await snapshotBrushPresets({ query: brush.preset, limit: 10000 });
+  if (inventory.truncated || inventory.presets.filter(name => name === brush.preset).length !== 1)
+    throw new Error('brush_probe_baseline_preset_ambiguous');
+  return { document_id: doc.id, witness, state, raw, preset: brush.preset, color };
+}
+
+function sameProbeDescriptor(left, right) {
+  const canonical = value => Array.isArray(value) ? value.map(canonical)
+    : value && typeof value === 'object'
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]))
+      : value;
+  return JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
+}
+
+async function restoreMediaProbeBaseline(baseline, probeDocumentId, probeWitness) {
+  // A failed close may leave our disposable sheet active. Restore the
+  // original tab without closing/retrying the uncertain cleanup. Never
+  // switch away from an unrelated document or trust a recycled numeric ID.
+  if (app.activeDocument?.id !== baseline.document_id) {
+    await core.executeAsModal(async () => {
+      if (app.activeDocument?.id !== probeDocumentId || !probeWitness
+        || !sameProbeDescriptor(documentInstanceWitness(probeDocumentId), probeWitness)
+        || !sameProbeDescriptor(documentInstanceWitness(baseline.document_id), baseline.witness))
+        throw new Error('brush_probe_original_document_not_restored');
+      const responses = await action.batchPlay([pinnedDocumentSelectDescriptor(baseline.document_id)],
+        { synchronousExecution: true });
+      if (!responses?.length || responses.some(item => item?._obj === 'error'))
+        throw new Error('brush_probe_original_document_not_restored');
+    }, { commandName: 'MCP Restore Brush Probe Document' });
+  }
+  const doc = app.activeDocument;
+  if (doc?.id !== baseline.document_id
+    || !sameProbeDescriptor(documentInstanceWitness(doc.id), baseline.witness))
+    throw new Error('brush_probe_original_document_not_restored');
+  const assertOriginalDocument = () => {
+    if (app.activeDocument?.id !== baseline.document_id
+      || !sameProbeDescriptor(documentInstanceWitness(baseline.document_id), baseline.witness))
+      throw new Error('brush_probe_original_document_not_restored');
+  };
+  const failures = [];
+  let presetRestored = false;
+  try {
+    const selected = await selectBrushPreset({ name: baseline.preset }, assertOriginalDocument);
+    if (selected?.preset !== baseline.preset)
+      throw new Error('brush_probe_original_preset_not_restored');
+    presetRestored = true;
+  } catch (error) {
+    failures.push('brush: ' + (error?.message ?? String(error)));
+  }
+  // Color assignment can reset brush opacity/flow. Apply options after color,
+  // then verify both against the captured baseline.
+  let colorFailure;
+  try {
+    await executeModalWithResult(async () => {
+      assertOriginalDocument();
+      setForegroundColorModal(baseline.color);
+    }, { commandName: 'MCP Restore Brush Probe Color' });
+  } catch (error) {
+    colorFailure = error;
+  }
+  if (presetRestored) try {
+    await executeModalWithResult(async () => {
+      assertOriginalDocument();
+      const current = normalizeBrushSettingsDescriptor(await snapshotBrushOptionsRaw({ synchronousExecution: true }));
+      if (current.preset !== baseline.preset)
+        throw new Error('brush_probe_original_preset_not_restored');
+      const responses = await action.batchPlay([{
+        _obj: 'set',
+        _target: [{ _ref: 'paintbrushTool' }],
+        to: baseline.raw.currentToolOptions,
+        _options: { dialogOptions: 'silent' },
+      }], { synchronousExecution: true });
+      if (!Array.isArray(responses) || responses.length !== 1 || !responses[0] || responses[0]._obj === 'error')
+        throw new Error('brush_probe_original_options_restore_failed');
+      assertOriginalDocument();
+      if (!sameProbeDescriptor(await snapshotBrushOptionsRaw({ synchronousExecution: true }), baseline.raw))
+        throw new Error('brush_probe_original_state_readback_mismatch');
+    }, { commandName: 'MCP Restore Brush Probe Options' });
+    assertOriginalDocument();
+    if (!sameProbeDescriptor(await snapshotBrushOptionsRaw(), baseline.raw))
+      throw new Error('brush_probe_original_state_readback_mismatch');
+  } catch (error) {
+    failures.push('brush: ' + (error?.message ?? String(error)));
+  }
+  try {
+    if (colorFailure) throw colorFailure;
+    assertOriginalDocument();
+    if (!app.foregroundColor?.rgb || !samePaintColor(currentForegroundRgb(), baseline.color))
+      throw new Error('brush_probe_original_color_readback_mismatch');
+  } catch (error) {
+    failures.push('color: ' + (error?.message ?? String(error)));
+  }
+  try {
+    assertOriginalDocument();
+    if (!sameProbeDescriptor(snapshotPersistenceState(app.activeDocument), baseline.state))
+      throw new Error('brush_probe_original_state_readback_mismatch');
+  } catch (error) {
+    failures.push('document: ' + (error?.message ?? String(error)));
+  }
+  if (failures.length) throw new Error('brush_probe_original_state_restore_failed: ' + failures.join('; '));
+  // Observe the three invariants together, under one final modal ownership.
+  await executeModalWithResult(async () => {
+    assertOriginalDocument();
+    if (!sameProbeDescriptor(await snapshotBrushOptionsRaw({ synchronousExecution: true }), baseline.raw)
+      || !app.foregroundColor?.rgb || !samePaintColor(currentForegroundRgb(), baseline.color)
+      || !sameProbeDescriptor(snapshotPersistenceState(app.activeDocument), baseline.state))
+      throw new Error('brush_probe_original_state_readback_mismatch');
+  }, { commandName: 'MCP Verify Brush Probe Restoration' });
+  return { verified: true, document_id: baseline.document_id, preset: baseline.preset };
+}
+
+// Probe a small, pinned, newly-created raster target at native resolution.
+// Do not use a scaled JPEG or the success of strokePath as alpha evidence.
+async function readMediaProbePixels(documentId, layerId, probeBoundary = null) {
+  // Some hosts discard executeAsModal callback return values. Capture the
+  // result inside the modal scope, as in createDocumentMutation.
+  let readback;
+  await executeModalWithResult(async () => {
+    probeBoundary?.();
+    const doc = app.activeDocument;
+    if (doc?.id !== documentId) throw new Error('brush_probe_document_not_active');
+    const layer = findLayerByIdDom(doc, layerId);
+    if (!layer) throw new Error('brush_probe_target_missing');
+    const canvas = { left: 0, top: 0, right: 960, bottom: 820 };
+    let target = null;
+    let composite = null;
+    const observedBounds = layer.boundsNoEffects;
+    const bounds = observedBounds && ['left', 'top', 'right', 'bottom'].every(key =>
+      typeof observedBounds[key] === 'number' || typeof observedBounds[key]?._value === 'number')
+      ? normalizedBounds(observedBounds) : null;
+    const validBounds = bounds && Object.values(bounds).every(Number.isFinite)
+      && bounds.right >= bounds.left && bounds.bottom >= bounds.top;
+    if (validBounds && (bounds.right === bounds.left || bounds.bottom === bounds.top)) target = 0;
+    async function readPixels(options) {
+      let imageData;
+      try {
+        const result = await photoshop.imaging.getPixels({
+          documentID: documentId, sourceBounds: canvas, colorSpace: 'RGB',
+          componentSize: 8, ...options,
+        });
+        imageData = result?.imageData;
+        const source = result?.sourceBounds;
+        const actual = source && ['left', 'top', 'right', 'bottom'].every(key =>
+          typeof source[key] === 'number' || typeof source[key]?._value === 'number')
+          ? normalizedBounds(source) : null;
+        if (!imageData || result.level !== 0 || !actual
+          || !Object.values(actual).every(Number.isInteger)
+          || actual.left < canvas.left || actual.top < canvas.top
+          || actual.right > canvas.right || actual.bottom > canvas.bottom
+          || actual.right - actual.left !== imageData.width
+          || actual.bottom - actual.top !== imageData.height) return null;
+        const bytes = await imageData.getData({ chunky: true });
+        const count = imageData.width * imageData.height;
+        const components = imageData.components;
+        if (!Number.isSafeInteger(count) || count <= 0
+          || ![3, 4].includes(components) || bytes.length !== count * components) return null;
+        return { bytes: new Uint8Array(bytes), count, components, actual };
+      } catch { return null; }
+      finally { imageData?.dispose(); }
+    }
+    if (validBounds && target === null) {
+      const pixels = await readPixels({ layerID: layerId, applyAlpha: false });
+      if (pixels?.components === 4) {
+        target = 0;
+        for (let i = 3; i < pixels.bytes.length; i += 4) if (pixels.bytes[i] > 0) target++;
+      }
+    }
+    const visible = await readPixels({ applyAlpha: true });
+    if (visible?.components === 3 && sameProbeDescriptor(visible.actual, canvas))
+      composite = visible.bytes;
+    readback = { target, composite };
+  }, { commandName: 'MCP Read Brush Probe Pixels' });
+  if (!readback) throw new Error('brush_probe_pixel_readback_unavailable');
+  return readback;
+}
+
+function mediaProbePixelEvidence(before, after) {
+  const targetStatus = before.target === 0 && Number.isSafeInteger(after.target)
+    ? after.target > 0 ? 'changed' : 'no-effect' : 'unavailable';
+  let compositeChanged = null;
+  if (before.composite && after.composite && before.composite.length === after.composite.length) {
+    compositeChanged = 0;
+    for (let i = 0; i < before.composite.length; i += 3) {
+      if (before.composite[i] !== after.composite[i]
+        || before.composite[i + 1] !== after.composite[i + 1]
+        || before.composite[i + 2] !== after.composite[i + 2]) compositeChanged++;
+    }
+  }
+  return { target_status: targetStatus, target_nontransparent_pixels_before: before.target,
+    target_nontransparent_pixels_after: after.target, composite_changed_pixels: compositeChanged,
+    composite_status: compositeChanged === null ? 'unavailable' : compositeChanged > 0 ? 'changed' : 'no-effect' };
+}
+
 async function probeMediaBrush(params = {}) {
   const presetName = typeof params.preset_name === 'string' ? params.preset_name.trim() : '';
   if (!presetName) throw new Error('brush_probe_requires_preset_name');
+  const footprintOnly = params.footprint_only === true;
+  const occurrence = params.occurrence_index;
+  // Native selection currently supports exact name only. Never claim an
+  // occurrence identity when the catalog contains multiple equal names.
+  const requireUnique = async () => {
+    const inventory = await snapshotBrushPresets({ query: presetName, limit: 10000 });
+    if (occurrence !== 0 || inventory.truncated || inventory.presets.filter(name => name === presetName).length !== 1)
+      throw new Error('brush_probe_preset_identity_ambiguous');
+  };
+  await requireUnique();
+  // A footprint experiment is explicitly unattributed and isolated from all
+  // artwork. It restores observed raw options, not an unknowable preset name.
+  let baseline;
+  if (footprintOnly) {
+    if (app.documents.length !== 0) throw new Error('brush_footprint_requires_empty_workspace');
+    const raw = await snapshotBrushOptionsRaw();
+    normalizeBrushSettingsDescriptor(raw);
+    const color = currentForegroundRgb();
+    if (app.currentTool?.id !== STROKE_TOOL_REFS.BRUSH || !app.foregroundColor?.rgb
+      || !Object.values(color).every(Number.isFinite)) throw new Error('brush_footprint_baseline_unavailable');
+    baseline = { document_id: null, raw, color };
+  } else baseline = await captureMediaProbeBaseline();
   let documentId = null;
+  let probeWitness = null;
+  let result;
+  let probeError;
+  let verifiedRestoration;
+  const assertSheet = () => {
+    if (app.activeDocument?.id !== documentId || !probeWitness
+      || !sameProbeDescriptor(documentInstanceWitness(documentId), probeWitness)
+      || (footprintOnly && app.documents.length !== 1))
+      throw new Error('brush_probe_document_identity_unavailable');
+  };
   try {
-    const created = await createDocumentMutation({ width: 960, height: 820, resolution: 72, colorMode: 'RGB' });
-    documentId = Number(created?.document?.id);
+    if (footprintOnly && app.documents.length !== 0) throw new Error('brush_footprint_requires_empty_workspace');
+    const created = await createDocumentMutation({ width: 960, height: 820, resolution: 72, colorMode: 'RGB' }, {
+      beforeCreate: async () => {
+        if (footprintOnly ? app.documents.length !== 0
+          : app.activeDocument?.id !== baseline.document_id
+            || !sameProbeDescriptor(documentInstanceWitness(baseline.document_id), baseline.witness)
+            || !sameProbeDescriptor(snapshotPersistenceState(app.activeDocument), baseline.state))
+          throw new Error('brush_probe_baseline_changed');
+        if (app.currentTool?.id !== STROKE_TOOL_REFS.BRUSH
+          || !sameProbeDescriptor(await snapshotBrushOptionsRaw({ synchronousExecution: true }), baseline.raw)
+          || !samePaintColor(currentForegroundRgb(), baseline.color))
+          throw new Error('brush_probe_baseline_changed');
+      },
+      created: (id, witness) => { documentId = Number(id); probeWitness = witness; },
+    });
+    if (documentId !== Number(created?.document?.id)) throw new Error('brush_probe_document_identity_unavailable');
     if (!Number.isInteger(documentId) || documentId <= 0) throw new Error('brush_probe_document_id_unavailable');
-    const layer = await createLayerMutation({ document_id: documentId, name: '__MCP_BRUSH_PROBE__' });
+    if (!probeWitness || documentId === baseline.document_id)
+      throw new Error('brush_probe_document_identity_unavailable');
+    assertSheet();
+    const layer = await createLayerMutation({ document_id: documentId, name: '__MCP_BRUSH_PROBE__' }, assertSheet);
     const layerId = Number(layer?.layer?.id ?? layer?.layerId ?? layer?.layer_id);
     if (!Number.isInteger(layerId) || layerId <= 0) throw new Error('brush_probe_layer_id_unavailable');
-    const selected = await selectBrushPreset({ name: presetName });
+    const beforePixels = await readMediaProbePixels(documentId, layerId, assertSheet);
+    let selectedRaw = null;
+    const selected = await selectBrushPreset({ name: presetName }, assertSheet,
+      raw => { selectedRaw = raw; });
     const effectivePreset = typeof selected?.preset === 'string' ? selected.preset.trim() : '';
     // A nameless native readback does not prove the requested identity. However,
     // it must not prevent measuring an *unattributed* mark on this disposable
     // sheet. The caller must quarantine it until separately compared with an
     // independently trusted reference. A conflicting named preset is rejected.
-    if (!selected?.ok || (effectivePreset && effectivePreset !== presetName)) {
+    if (!selected?.ok || selected.preset_verification?.source === 'conflicting_evidence' || (effectivePreset && effectivePreset !== presetName)) {
       throw new Error(`brush_probe_preset_unverified: requested=${presetName}, effective=${effectivePreset || 'unknown'}`);
     }
+    assertSheet();
+    if (!selectedRaw || !sameProbeDescriptor(selectedRaw, await snapshotBrushOptionsRaw()))
+      throw new Error('brush_footprint_configuration_changed');
+    const probeConfiguration = { profile_id: 'disposable-probe', requested_preset: presetName, raw_options: selectedRaw };
+    const footprintBinding = footprintOnly ? probeConfiguration : null;
     const baseSize = Math.max(24, Math.min(120, Number(selected?.settings?.size) || 64));
     const small = Math.max(12, Math.round(baseSize * 0.45));
     const medium = Math.max(24, Math.round(baseSize));
     const large = Math.max(48, Math.min(220, Math.round(baseSize * 1.8)));
 
-    await paintDabsBatch({
+    const dabResult = await paintDabsBatch({
       document_id: documentId,
       layer_id: layerId,
+      ...(footprintBinding ? { footprint_binding: footprintBinding } : {}),
       groups: [
         { size: small, opacity: 100, flow: 100, color: { red: 35, green: 35, blue: 35 }, points: [{ x: 120, y: 120 }] },
         { size: medium, opacity: 100, flow: 100, color: { red: 35, green: 35, blue: 35 }, points: [{ x: 300, y: 120 }] },
         { size: large, opacity: 100, flow: 100, color: { red: 35, green: 35, blue: 35 }, points: [{ x: 540, y: 120 }] },
         { size: medium, opacity: 35, flow: 35, color: { red: 35, green: 35, blue: 35 }, points: [{ x: 760, y: 120 }, { x: 760, y: 120 }, { x: 760, y: 120 }] },
       ],
-    });
+    }, assertSheet, probeConfiguration);
+    if (footprintOnly && (dabResult?.ok === false || dabResult?.footprint_configuration_verified !== true)) throw new Error('brush_footprint_probe_dabs_unverified');
+    assertSheet();
+    const dabReadback = await snapshotBrushSettings();
+    const dabRaw = footprintOnly ? await snapshotBrushOptionsRaw() : null;
     const makeStroke = (x1, y1, x2, y2, size, simulatePressure = false) => ({
       points: [{ x: x1, y: y1 }, { x: x2, y: y2 }],
       size,
@@ -4665,42 +5411,149 @@ async function probeMediaBrush(params = {}) {
       tool: 'BRUSH',
       simulatePressure,
     });
-    await paintStrokesBatch({
+    const strokeResult = await paintStrokesBatch({
       document_id: documentId,
       layer_id: layerId,
+      ...(footprintBinding ? { footprint_binding: footprintBinding } : {}),
       strokes: [
         makeStroke(90, 300, 300, 300, medium, false),
         makeStroke(90, 430, 870, 430, medium, false),
         makeStroke(90, 585, 420, 700, medium, false),
         makeStroke(540, 585, 870, 700, medium, true),
       ],
-    });
-    const preview = await capturePreview({ document_id: documentId, max_dimension_px: 1200 });
-    return {
+    }, assertSheet, probeConfiguration);
+    if (footprintOnly && (strokeResult?.ok === false || strokeResult?.footprint_configuration_verified !== true)) throw new Error('brush_footprint_probe_strokes_unverified');
+    assertSheet();
+    const strokeReadback = await snapshotBrushSettings();
+    const strokeRaw = footprintOnly ? await snapshotBrushOptionsRaw() : null;
+    const identityMaintained = effectivePreset === presetName
+      && dabReadback.preset === presetName && strokeReadback.preset === presetName;
+    const pixelEvidence = mediaProbePixelEvidence(beforePixels, await readMediaProbePixels(documentId, layerId, assertSheet));
+    if (footprintOnly) {
+      pixelEvidence.dabs = dabResult?.footprint_pixel_evidence;
+      pixelEvidence.strokes = strokeResult?.footprint_pixel_evidence;
+    }
+    const preview = await capturePreview({ document_id: documentId, max_dimension_px: 1200 }, assertSheet);
+    await requireUnique();
+    result = {
       operation: 'probe_media_brush',
       preset_name: presetName,
-      preset_identity_verified: effectivePreset === presetName,
-      observed_preset: effectivePreset || null,
+      occurrence_index: occurrence,
+      preset_identity_verified: identityMaintained,
+      preset_occurrence_verified: identityMaintained,
+      observed_preset: strokeReadback.preset ?? null,
+      identity_readback: { selection: effectivePreset || null,
+        after_dabs: dabReadback.preset ?? null, after_strokes: strokeReadback.preset ?? null },
+      ...(footprintOnly ? { footprint_only: true, configuration_evidence: {
+        raw_options: selectedRaw,
+        stable_after_dabs: sameProbeDescriptor(selectedRaw, dabRaw),
+        stable_after_strokes: sameProbeDescriptor(selectedRaw, strokeRaw),
+        ...(Array.isArray(dabResult?.footprint_mode_evidence?.applied_modes) && Array.isArray(strokeResult?.footprint_mode_evidence?.applied_modes)
+          ? { sample_modes: { dabs: dabResult.footprint_mode_evidence.applied_modes, strokes: strokeResult.footprint_mode_evidence.applied_modes } } : {}),
+      } } : {}),
       effective_settings: selected?.settings ?? {},
       probe_document: { width: 960, height: 820 },
       layout: mediaBrushProbeLayout(),
+      pixel_evidence: pixelEvidence,
       preview,
     };
+  } catch (error) {
+    probeError = error;
   } finally {
+    let cleanupError;
+    let restorationError;
+    if (footprintOnly && documentId !== null) {
+      try {
+        const assertSheet = () => {
+          if (app.documents.length !== 1 || app.activeDocument?.id !== documentId || !probeWitness
+            || !sameProbeDescriptor(documentInstanceWitness(documentId), probeWitness))
+            throw new Error('brush_footprint_restore_target_unverified');
+        };
+        await executeModalWithResult(async () => {
+          assertSheet();
+          setForegroundColorModal(baseline.color);
+          const responses = await action.batchPlay([{ _obj: 'set', _target: [{ _ref: 'paintbrushTool' }],
+            to: baseline.raw.currentToolOptions, _options: { dialogOptions: 'silent' } }], { synchronousExecution: true });
+          if (!Array.isArray(responses) || responses.length !== 1 || !responses[0] || responses[0]._obj === 'error')
+            throw new Error('brush_footprint_options_restore_failed');
+          assertSheet();
+          if (!sameProbeDescriptor(await snapshotBrushOptionsRaw({ synchronousExecution: true }), baseline.raw)
+            || !samePaintColor(currentForegroundRgb(), baseline.color)) throw new Error('brush_footprint_restore_readback_mismatch');
+        }, { commandName: 'MCP Restore Footprint Options' });
+        assertSheet();
+        if (!sameProbeDescriptor(await snapshotBrushOptionsRaw(), baseline.raw)
+          || !samePaintColor(currentForegroundRgb(), baseline.color)) throw new Error('brush_footprint_restore_readback_mismatch');
+      } catch (error) { restorationError = error; }
+    }
     if (Number.isInteger(documentId) && documentId > 0) {
       try {
-        await core.executeAsModal(
-          () => action.batchPlay([{
-            _obj: 'close',
-            _target: [{ _ref: 'document', _id: documentId }],
-            saving: { _enum: 'yesNo', _value: 'no' },
-            _options: { dialogOptions: 'silent' },
-          }], { synchronousExecution: true }),
+        await executeModalWithResult(
+          async () => {
+            if (!probeWitness || documentId === baseline.document_id
+              || !sameProbeDescriptor(documentInstanceWitness(documentId), probeWitness))
+              throw new Error('brush_probe_cleanup_identity_unverified');
+            const result = await action.batchPlay([{
+              _obj: 'close',
+              _target: [{ _ref: 'document', _id: documentId }],
+              saving: { _enum: 'yesNo', _value: 'no' },
+              _options: { dialogOptions: 'silent' },
+            }], { synchronousExecution: true });
+            if (!Array.isArray(result) || result.length !== 1 || !result[0] || result[0]._obj === 'error') throw new Error('brush_probe_cleanup_failed');
+            if (Array.from(app.documents).some(doc => Number(doc.id) === documentId))
+              throw new Error('brush_probe_cleanup_unverified');
+          },
           { commandName: 'MCP Close Brush Probe' }
         );
-      } catch {}
+      } catch (error) { cleanupError = error; }
+    }
+    if (documentId !== null && !footprintOnly) {
+      try {
+        const restoration = await restoreMediaProbeBaseline(baseline, documentId, probeWitness);
+        verifiedRestoration = restoration;
+        if (result) result.restoration = restoration;
+      } catch (error) { restorationError = error; }
+    }
+    if (footprintOnly && !cleanupError && !restorationError && documentId !== null) {
+      try {
+        await executeModalWithResult(async () => {
+          if (app.documents.length !== 0 || app.currentTool?.id !== STROKE_TOOL_REFS.BRUSH
+            || !sameProbeDescriptor(await snapshotBrushOptionsRaw({ synchronousExecution: true }), baseline.raw)
+            || !samePaintColor(currentForegroundRgb(), baseline.color)) throw new Error('brush_footprint_final_state_mismatch');
+        }, { commandName: 'MCP Verify Footprint Restoration' });
+        verifiedRestoration = { observed_configuration_verified: true,
+          preset_identity_verified: false, empty_workspace_verified: true, color_verified: true };
+        if (result) result.restoration = verifiedRestoration;
+      } catch (error) { restorationError = error; }
+    }
+    if (cleanupError || restorationError) {
+      // Keep every failure actionable. Restoration does not certify a failed
+      // disposal; the caller must still reconcile it without native replay.
+      const details = [
+        probeError && `probe: ${probeError?.message ?? String(probeError)}`,
+        cleanupError && `cleanup: ${cleanupError?.message ?? String(cleanupError)}`,
+        restorationError && `restoration: ${restorationError?.message ?? String(restorationError)}`,
+      ].filter(Boolean).join('; ');
+      throw new Error(`brush_probe_finalization_failed: ${details}`);
     }
   }
+  if (probeError) {
+    // A failed mark is still a failure. Only attach terminal cleanup proof
+    // when this exact disposable document was closed and the original state
+    // actually read back. This does not certify a preset or painted pixels.
+    if (verifiedRestoration && Number.isSafeInteger(documentId) && probeWitness) {
+      const error = new Error(probeError?.message ?? String(probeError));
+      error.brushProbeFinalization = {
+        protocol: 'photoshop.brush_probe.finalization.v1',
+        preset_name: presetName, occurrence_index: occurrence,
+        footprint_only: footprintOnly, probe_document_id: documentId,
+        probe_document_witness: probeWitness, cleanup_verified: true,
+        restoration: verifiedRestoration,
+      };
+      throw error;
+    }
+    throw probeError;
+  }
+  return result;
 }
 
 function probeRect(left, top, right, bottom) {
@@ -5269,6 +6122,16 @@ async function handleCommand(cmd) {
       return;
     }
 
+    if (cmdAction === 'paint_footprint_strokes') {
+      if (!params.footprint_binding) throw new Error('brush_footprint_binding_required');
+      await postResult({ id, ok: true, data: await paintStrokesBatch(params) });
+      return;
+    }
+    if (cmdAction === 'paint_footprint_dabs') {
+      if (!params.footprint_binding) throw new Error('brush_footprint_binding_required');
+      await postResult({ id, ok: true, data: await paintDabsBatch(params) });
+      return;
+    }
     if (cmdAction === 'paint_strokes') {
       await postResult({ id, ok: true, data: await paintStrokesBatch(params) });
       return;
@@ -5324,7 +6187,11 @@ async function handleCommand(cmd) {
       const requestedId = Number(params.document_id);
       if (Number.isSafeInteger(requestedId) && requestedId > 0) controlledCloseCommands.delete(requestedId);
     }
-    await postResult(commandErrorResult(id, error));
+    const failure = commandErrorResult(id, error);
+    if (cmdAction === 'probe_media_brush' && error?.brushProbeFinalization) {
+      failure.data = { finalization: error.brushProbeFinalization };
+    }
+    await postResult(failure);
   }
 }
 
@@ -5375,11 +6242,22 @@ async function pollLoop() {
     const wasConnected = bridgeUiConnected;
     const activeDocumentId = numericValue(app.activeDocument?.id) ?? null;
     const activeDocumentChanged = activeDocumentId !== lastUserConfigDocumentId;
+    const activeWitness = activeDocumentId === null ? null : documentInstanceWitness(activeDocumentId)?.token ?? null;
+    const activeInstanceChanged = activeWitness !== lastUserConfigDocumentWitness;
     setBridgeUiConnected(connected);
     if (connected && (!wasConnected || activeDocumentChanged)) {
       lastUserConfigDocumentId = activeDocumentId;
       refreshVideoTraceSetting();
       refreshVideoTraceReadiness();
+      refreshUserConfig();
+    }
+    if (connected && (activeDocumentChanged || activeInstanceChanged)) {
+      lastUserConfigDocumentWitness = activeWitness;
+      setActiveRunProfileText('paintingProfileChecking');
+    }
+    // Art runs can start/resume on the same document; refresh on the existing
+    // poll cadence, bounded independently of command frequency.
+    if (connected && (activeInstanceChanged || Date.now() - lastUserConfigRefreshAt >= 10000)) {
       refreshUserConfig();
     }
     // A healthy long-poll immediately opens the next request. Back off only when

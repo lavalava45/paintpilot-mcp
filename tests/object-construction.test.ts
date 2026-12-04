@@ -451,6 +451,68 @@ it.each(['crocodile', 'crane', 'violin-gnome'])(
     expect(f.dispatch).not.toHaveBeenCalled();
   }
 );
+it.each([undefined, '02 — Tail / initial wash', '  02 — Tail / initial wash  '])(
+  'uses one canonical physical and logical construction layer name (%s)',
+  async (name) => {
+    const input = model('crocodile');
+    const selected = input.parts[0];
+    const request = { ...pass(input), ...(name === undefined ? {} : { logical_layer: {
+      decision: 'create-new', hypothesis_id: selected.id, layer_name: name,
+    } }) };
+    const expected = name === undefined ? selected.role.trim() : name.trim();
+    const f = compilerFixture();
+    const compiled = await compileGuardCycle({ next_pass: request }, f.store, f.registry);
+    expect(compiled.violations, JSON.stringify(compiled.violations)).toEqual([]);
+    const args = compiled.nextOperation?.args as any;
+    expect(args.logical_layer.layer_name).toBe(expected);
+    expect(args.steps.find((s: any) => s.tool === 'photoshop_create_layer').args.name).toBe(expected);
+    expect(args.steps.find((s: any) => s.tool === 'photoshop_paint_regions').args.regions[0].layer_id)
+      .toBe('$steps.construction_layer.details.layerId');
+    expect(f.dispatch).not.toHaveBeenCalled();
+  }
+);
+
+it.each(['', '   ', null, 17])('rejects an invalid explicit construction layer name (%s)', async (name) => {
+  const input = model('crocodile');
+  const request = { ...pass(input), logical_layer: {
+    decision: 'create-new', hypothesis_id: input.parts[0].id, layer_name: name,
+  } };
+  const f = compilerFixture();
+  const compiled = await compileGuardCycle({ next_pass: request }, f.store, f.registry);
+  expect(compiled.violations).toContainEqual(expect.objectContaining({
+    code: 'construction_layer_name_invalid',
+  }));
+  expect(compiled.nextOperation).toBeUndefined();
+  expect(f.dispatch).not.toHaveBeenCalled();
+});
+
+it.each(['logical', 'separation'] as const)('inherits the explicit construction rollback value from %s', async source => {
+  const input = model('crocodile');
+  const request = { ...pass(input), ...(source === 'logical' ? { logical_layer: {
+    decision: 'create-new', hypothesis_id: input.parts[0].id, rollback_value: 'moderate',
+  } } : { layer_separation_check: { change_kind: 'new-object', substantial: true,
+    independent_adjustment_expected: true, rollback_value: 'moderate' } }) };
+  const f = compilerFixture();
+  const compiled = await compileGuardCycle({ next_pass: request }, f.store, f.registry);
+  expect(compiled.violations, JSON.stringify(compiled.violations)).toEqual([]);
+  expect(compiled.nextOperation?.args).toMatchObject({ logical_layer: { rollback_value: 'moderate' },
+    layer_separation_check: { rollback_value: 'moderate' } });
+  expect(f.dispatch).not.toHaveBeenCalled();
+});
+
+it('rejects explicitly conflicting construction rollback assessments before dispatch', async () => {
+  const input = model('crocodile');
+  const request = { ...pass(input), logical_layer: { decision: 'create-new', hypothesis_id: input.parts[0].id,
+    rollback_value: 'moderate' }, layer_separation_check: { change_kind: 'new-object', substantial: true,
+    independent_adjustment_expected: true, rollback_value: 'high' } };
+  const f = compilerFixture();
+  const compiled = await compileGuardCycle({ next_pass: request }, f.store, f.registry);
+  expect(compiled.violations).toContainEqual(expect.objectContaining({ code: 'construction_rollback_value_conflict',
+    details: expect.objectContaining({ path: 'next_pass.layer_separation_check.rollback_value' }) }));
+  expect(compiled.nextOperation).toBeUndefined();
+  expect(f.dispatch).not.toHaveBeenCalled();
+});
+
 it('rejects authored actions mixed with generated geometry and refuses an owner/layer substitution', () => {
   const p = pass();
   expect(() =>

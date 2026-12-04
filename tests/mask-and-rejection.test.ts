@@ -66,7 +66,7 @@ it('rejects oversized batches and unsupported modes at preflight without any UXP
  const oversized={...args,strokes:Array.from({length:60},()=>mark)};
  expect(strokeExecutionBudget(oversized)).toMatchObject({allowed:false,auto_batches:15,max_auto_batches:8});
  const result=await painting().tool.handler(oversized);
- expect(json(result)).toMatchObject({execution:'not-executed',execution_proof:{dispatch:'not-dispatched'}});
+ expect(json(result)).toMatchObject({execution:'not-executed',execution_proof:{dispatch:'not-dispatched',reason:'expanded_stroke_budget_rejected_before_dispatch'}});
  expect(bridge.paint).not.toHaveBeenCalled();
  expect(strokeExecutionBudget({...args,strokes:Array.from({length:8},()=>mark),batch_mode:'SINGLE_HISTORY'}).allowed).toBe(false);
  expect(()=>strokeExecutionBudget({...args,batch_mode:'UNBOUNDED'})).toThrow('batch_mode must be AUTO or SINGLE_HISTORY');

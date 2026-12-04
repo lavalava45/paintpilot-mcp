@@ -279,6 +279,10 @@ describe('E.11 ordinary bounded undo semantic recovery', () => {
 
   it('compiles the next form pass against the retained facts in the same compact cycle', async () => {
     const f = fixture();
+    f.s.recordVisualDeliveryReceipt('undo', { expected_roles: ['after', 'before'], delivered: [
+      { role: 'after', sha256: f.before.sha256, image_delivered_for_review: true },
+      { role: 'before', sha256: f.rejected.sha256, image_delivered_for_review: true },
+    ] });
     const registry = new ToolRegistry();
     registry.register('photoshop_adjust_curves', { tool: { name: 'photoshop_adjust_curves',
       description: 'Non-destructive Curves fixture', inputSchema: { type: 'object', properties: { document_id: { type: 'number' }, preset: { type: 'string' } } } },
@@ -305,6 +309,10 @@ describe('E.11 ordinary bounded undo semantic recovery', () => {
 
   it('uses refreshed retired source authority in the runtime continuation', async () => {
     const f = fixture();
+    f.s.recordVisualDeliveryReceipt('undo', { expected_roles: ['after', 'before'], delivered: [
+      { role: 'after', sha256: f.before.sha256, image_delivered_for_review: true },
+      { role: 'before', sha256: f.rejected.sha256, image_delivered_for_review: true },
+    ] });
     for (const id of ['retained', 'rejected']) {
       const record = f.s.read(id);
       f.s.write({ ...record, report: { did: 'Restored the accepted mass.', why: 'Preserve scene volume.', result: 'Form work remains unfinished.' } });

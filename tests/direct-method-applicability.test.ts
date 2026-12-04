@@ -66,4 +66,42 @@ describe('method applicability is an executor property, not a generic mutation r
     expect(result.normalizations.some(item => item.code === 'artistic_method_advisory')).toBe(true);
     expect(result.violations.map(item => item.code)).not.toContain('artistic_method_not_applicable_to_native_operation');
   });
+
+  it.each([
+    ['visible directional brush marks', 'photoshop_paint_color_gradient'],
+    ['smooth solid coverage', 'photoshop_paint_color_gradient'],
+    ['visible directional brush marks', 'photoshop_apply_gaussian_blur'],
+    ['smooth solid coverage', 'photoshop_apply_gaussian_blur'],
+  ])(
+    'ranks the retained style without changing authored Photoshop actions: %s / %s',
+    async (markVisibility, tool) => {
+      const registry = registryWith('photoshop_paint_regions', 'photoshop_paint_strokes',
+        'photoshop_list_brush_presets', 'photoshop_select_brush_preset', tool);
+      const store: any = {
+        compactPassContext: () => ({
+          painting_profile: 'simple_graphic', has_visual_frame: true,
+          art_director: { style_contract: { mark_visibility: markVisibility } },
+        }),
+        collectClosePreviousErrors: () => [], collectPreflightErrors: () => [],
+      };
+      const result = await compileGuardCycle({ next_pass: {
+        request_key: 'style-ranked-direct', document_id: 625, goal: 'Develop color in the existing mass.',
+        stage: 'FORM', scale: 'local', region: 'subject',
+        visual_intent: 'mass', impact_class: 'construct', change_domains: ['local-shape'],
+        actions: [{ tool, args: tool === 'photoshop_apply_gaussian_blur' ? { layer_id: 16, radius: 2 } : { layer_id: 16,
+          from: { x: 0, y: 0 }, to: { x: 100, y: 100 },
+          stops: [{ position: 0, red: 10, green: 20, blue: 30 }, { position: 1, red: 50, green: 60, blue: 70 }] } }],
+      } }, store, registry);
+      const selected = markVisibility.startsWith('visible') ? 'installed-brush-preset' : 'region-block-in';
+      expect(result.normalizations).toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: 'artistic_method_advisory', message: expect.stringContaining('Method ' + selected + ' ') }),
+      ]));
+      if (tool === 'photoshop_apply_gaussian_blur') {
+        expect(result.nextOperation?.tool).toBe(tool);
+      } else {
+        expect(result.nextOperation).toMatchObject({ tool: 'photoshop_execute_visual_microplan',
+          args: { steps: expect.arrayContaining([expect.objectContaining({ tool })]) } });
+      }
+    },
+  );
 });

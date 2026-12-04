@@ -8,6 +8,7 @@ import {
   criticCorrectionIssue,
   correctionFinding,
   correctionStrategy,
+  correctionAttemptState,
   advanceCriticCorrections,
   originalBriefAnchor,
   criticCorrectionContext,
@@ -243,6 +244,63 @@ it('requires changed actual construction after two no-gain attempts and never cl
     { criteria: { form_proportions: 'pass' } }
   );
   expect(passed.critic_correction_attempts).toEqual({});
+});
+
+it('does not exhaust a useful incremental correction while its whole-scene debt remains open', () => {
+  let state: any = { chat_critic_findings: [finding('material')] };
+  const partial = { verdict: 'improvement', target_resolved: 'no', disposition: 'correct' };
+  for (const id of ['glaze-1', 'glaze-2', 'glaze-3']) {
+    state = { ...state, ...advanceCriticCorrections(state,
+      { ...operation(), id, preview: { sha256: id } }, partial) };
+  }
+  expect(state.critic_correction_attempts['critic-form_proportions']).toMatchObject({
+    no_gain_count: 0, outcome: 'local-gain-whole-defect-still-open',
+  });
+  expect(state.chat_critic_findings).toHaveLength(1);
+  expect(criticCorrectionIssue(state, operation())?.code).not.toBe('critic_correction_strategy_exhausted');
+});
+
+it('recognizes an executable material strategy change without treating an unverified brush selection as artistic gain', () => {
+  const wash = (name: string, flow: number, id = 'wash') => ({ ...operation([
+    { tool: 'photoshop_select_brush_preset', args: { name } },
+    { tool: 'photoshop_set_brush', args: { size: 45, opacity: 19, flow, hardness: 0 } },
+    { tool: 'photoshop_paint_strokes', args: { layer_id: 7,
+      strokes: [{ points: [{ x: 20, y: 20 }, { x: 50, y: 40 }], simulate_pressure: false }] } },
+  ] as any), id });
+  let state: any = { chat_critic_findings: [finding('material')] };
+  const observation = { verdict: 'neutral', target_resolved: 'no', disposition: 'correct' };
+  const first = wash('Watercolor Textured Surface', 65, 'wash-1');
+  const second = wash('Watercolor Textured Surface', 65, 'wash-2');
+  for (const record of [first, second])
+    state = { ...state, ...advanceCriticCorrections(state, record, observation) };
+  expect(criticCorrectionIssue(state, { ...second, id: 'renamed', causal_strategy_id: 'different-label' })?.code)
+    .toBe('critic_correction_strategy_exhausted');
+  const changedPreset = wash('Watercolor Brush on Dry', 65, 'wash-3');
+  const changedFlow = wash('Watercolor Textured Surface', 20, 'wash-4');
+  expect(criticCorrectionIssue(state, changedPreset)).toBeUndefined();
+  expect(criticCorrectionIssue(state, changedFlow)).toBeUndefined();
+  const oldSource: any = structuredClone(second);
+  delete oldSource.args.steps[0].args.name;
+  delete oldSource.args.steps[1].args.flow;
+  delete oldSource.args.steps[1].args.hardness;
+  delete oldSource.args.steps[2].args.strokes[0].simulate_pressure;
+  const priorAttempt = state.critic_correction_attempts['critic-form_proportions'];
+  const legacyAttempt = { ...priorAttempt, strategy_sha256: correctionStrategy(oldSource, 'material') };
+  const legacyState = { ...state, critic_correction_attempts: { 'critic-form_proportions': legacyAttempt } };
+  expect(legacyAttempt.strategy_sha256).not.toBe(priorAttempt.strategy_sha256);
+  expect(correctionAttemptState(legacyState, [])).toEqual(legacyState);
+  expect(correctionAttemptState(legacyState, [second]).critic_correction_attempts['critic-form_proportions'])
+    .toEqual({ ...priorAttempt, no_gain_count: 1 });
+  expect(correctionStrategy(changedPreset, 'form')).toBe(correctionStrategy(first, 'form'));
+  expect(correctionStrategy(changedFlow, 'form')).toBe(correctionStrategy(first, 'form'));
+  const uncertain = { ...changedPreset, execution: 'partial', result: { isError: true } };
+  expect(advanceCriticCorrections(state, uncertain, observation).critic_correction_attempts)
+    .toEqual(state.critic_correction_attempts);
+  const third = advanceCriticCorrections(state, changedFlow, observation);
+  expect(third.critic_correction_attempts['critic-form_proportions']).toMatchObject({
+    no_gain_count: 1, outcome: 'no-confirmed-gain',
+  });
+  expect(state.chat_critic_findings).toHaveLength(1);
 });
 
 it('projects newly closed Critic findings before the next intent is compiled in the same cycle', () => {
