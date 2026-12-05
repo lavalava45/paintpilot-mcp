@@ -3,6 +3,7 @@
  * Advertised on MCP `initialize` via ServerOptions.instructions.
  */
 import { DEPICTION_DETAIL_GUIDANCE } from '../core/depiction-detail.js';
+import { MANUAL_EDIT_GUIDANCE } from '../core/scene-ownership-plan.js';
 import { SCENE_FOUNDATION_GUIDANCE } from '../core/guard/scene-foundation.js';
 /** Visible in tools/list as well as initialize: hosts may omit server instructions. */
 export const PHOTOSHOP_DRAWING_ROUTE = 'When the user requests PaintPilot Photoshop/MCP drawing or forbids imagegen/image_gen, use only the connected PaintPilot Photoshop MCP tools for that task. Start with photoshop_get_state to establish the document, or photoshop_guard_resume for an interrupted run; reuse an already confirmed target. Draw through photoshop_guard_cycle_auto. If the intended open document is inactive, discover photoshop_set_active_document via photoshop_guard_capabilities(tool_names) even when no standalone tool appears. With explicit authorization to switch focus, activate its exact document_id through photoshop_guard_cycle_auto, then verify photoshop_get_state before painting. Without focus permission ask permission to activate through MCP, not for a manual tab click. Never switch silently or remove document_id pinning. A decision-loop stall is advisory, not a mutation blocker: dispatch the next meaningful visual pass or one bounded diagnostic. Do not call built-in/external image generation, even for a reference, preview or fallback. If the selected tools are unavailable, report the exact blocker and stop; only an explicit later user change authorizes another execution mode.';
@@ -320,6 +321,8 @@ Multi-step etiquette
   editable parts in units with distinct owner ids and physical layers: bed frame/mattress/blanket/pillows,
   window frame/glass/curtains, animal body/head/ears/eyes when separately adjustable.
   ${DEPICTION_DETAIL_GUIDANCE}
+  ${MANUAL_EDIT_GUIDANCE}
+  For both profiles declare manual_edit in the same plan before painting meaningful details; for moves/scales over a painted receiver specify a local reveal_bounds. Nose + independently editable highlight share a Nose group; eyes, muzzle and cast shadow stay outside. Signboard + independently replaceable lettering share a Sign group. Paint the base first with enough local reserve, not a duplicate full hidden scene. Keep logical_layer.layer_name and creation name consistent with manual_edit.layer_name.
   Keep dependent placement/occlusion in existing construction bindings.
   Tiny inseparable accents stay on their component; do not create a layer for every stroke.
   Extend the same durable plan additively when a new object/part is needed; preserve old bindings.

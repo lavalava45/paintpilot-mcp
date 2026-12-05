@@ -74,6 +74,49 @@ const report = (req = request) => ({ request_id: req.request_id,
   parts: req.parts.map(part => ({ semantic_id: part.semantic_id, layer_id: part.layer_id, status: part.layer_id ? 'independent' : 'missing', visible: 'Isolated component preview confirms its actual pixel extent.' })),
   unmapped_parts: [] as { owner_id: string; visible: string }[], replacements: [] as { owner_id: string; semantic_ids: string[] }[] });
 
+it.each(['nose','sign'])('assesses physical edit structure, base reserve and unknowns for %s', subject => {
+  const nose = subject === 'nose';
+  const group = { id: subject, name: nose ? 'Нос' : 'Вывеска' };
+  const primary = nose ? 'nose' : 'signboard', accent = nose ? 'highlight' : 'lettering';
+  const base = nose ? 'muzzle' : 'wall';
+  const names = [base,'eyes',primary,accent];
+  const bounds = { left: 10, top: 10, right: 20, bottom: 20 };
+  const p = normalizeSceneOwnershipPlan({ plan_id: 'manual', units: [
+    unit(base), unit('eyes'),
+    { ...unit(primary), manual_edit: { action: 'move', layer_name: group.name, stationary_semantic_ids: [base,'eyes'], transform_group: group,
+      underlay: { semantic_id: base, reserve: 'Continuous painted surface behind the movable object', reveal_bounds: bounds } } },
+    { ...unit(accent), manual_edit: { action: 'recolor', layer_name: nose ? 'Блик носа' : 'Надпись', stationary_semantic_ids: [primary,'eyes',base], transform_group: group,
+      ...(nose ? { lighting: 'attached' } : { underlay: { semantic_id: primary, reserve: 'Blank sign face beneath replacement lettering', reveal_bounds: bounds } }) } },
+  ], objects: names.map(object) });
+  const bindings = names.map((hypothesis_id,i) => ({hypothesis_id,layer_id:i+1}));
+  const layer = (id:number,name:string,parent_id:number|null=null,kind='normal') => ({id,name,parent_id,kind,visible:true,opacity:100,clipping:false,blend_mode:kind==='group'?'passThrough':'normal'});
+  const layers = [layer(10,group.name,null,'group'),layer(4,nose?'Блик носа':'Надпись',10),layer(3,group.name,10),layer(2,'Eyes'),layer(1,base)];
+  const checks = [{semantic_id:primary,layer_id:1,bounds,status:'covered',checked_pixels:100,opaque_pixels:100},
+    ...(!nose?[{semantic_id:accent,layer_id:3,bounds,status:'covered',checked_pixels:100,opaque_pixels:100}]:[])];
+  const actual = { protocol:'photoshop.edit_topology.v1',document_id:850,status:'observed',layers,underlay_checks:checks };
+  const make = (snapshot: any) => editableScopeRequest({...record,preview:{sha256:'actual',edit_topology:snapshot}},state,p,bindings,true)!;
+  const req = make(actual);
+  const decision = (r: typeof req) => ({...report(r),parts:report(r).parts.map(part=>({...part,...([primary,accent].includes(part.semantic_id)?{manual_edit_review:{status:'pass',visible:'The prior isolated base is continuous and the exact owner contains only the intended detail.'}}:{})}))});
+  const part = req.parts.find(row=>row.semantic_id===primary)!;
+  expect(part.manual_edit_evidence).toMatchObject({physical_status:'pass',group:{status:'verified',group_id:10,member_layer_ids:expect.arrayContaining([3,4])},underlay:{coverage:'covered',content:'not-assessed'},manual_transform_undo:'not-tested'});
+  const accepted = validateEditableScopeReview(decision(req),req,state,{criteria:{editable_parts:'pass'}})!;
+  expect(accepted.debt).toEqual({});
+  expect(accepted.review.parts.find((row:any)=>row.semantic_id===primary).manual_edit_status).toBe('pass');
+  for(const wrong of [undefined,{...actual,document_id:851},{...actual,layers:layers.map(row=>row.id===2?{...row,parent_id:10}:row)},
+    {...actual,layers:layers.map(row=>row.id===4?{...row,parent_id:null}:row)},
+    {...actual,underlay_checks:checks.map(row=>({...row,status:'holes',opaque_pixels:90}))},
+    {...actual,underlay_checks:[]},
+  ]) {
+    const bad = make(wrong);
+    const evaluation = validateEditableScopeReview(decision(bad),bad,state)!;
+    expect(evaluation.debt[primary]).toMatchObject({status:'open',frozen:false});
+    expect(()=>validateEditableScopeReview(decision(bad),bad,state,{criteria:{editable_parts:'pass'}})).toThrow('completion_unproven');
+  }
+  const first = editableScopeRequest({...record,preview:{sha256:'before-accent',edit_topology:{...actual,layers:[layer(3,group.name),layer(2,'Eyes'),layer(1,base)]}}},state,p,bindings.filter(row=>row.layer_id!==4),true)!;
+  expect(first.parts.find(row=>row.semantic_id===primary)?.manual_edit_evidence.group).toMatchObject({status:'single-layer',required:false});
+  expect(first.parts.find(row=>row.semantic_id===accent)?.layer_id).toBeNull();
+});
+
 it('freezes a false single-component claim discovered on pixels and preserves its bindings during repair', () => {
   expect(sceneComponentScopeIssue(plan, 'whole')).toBeUndefined(); // no noun/contour classifier
   const value = report(); value.unmapped_parts.push({ owner_id: 'whole', visible: 'Door and glazing need independent visibility and material edits but share this raster.' });

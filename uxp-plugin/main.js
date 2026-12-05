@@ -2347,6 +2347,83 @@ function provenNativeHistorySteps(before, after) {
   return after.index - before.index;
 }
 
+// Read actual layer IDs/parents in the same modal as the pixels or mutation.
+// A truncated/failed tree is not evidence of absence or separation.
+function editLayerTopology(doc) {
+  const rows = [];
+  const ids = new Set();
+  const visit = (container, parentId) => {
+    for (const layer of Array.from(container.layers ?? [])) {
+      if (rows.length >= 512 || !Number.isSafeInteger(layer.id) || layer.id <= 0 || ids.has(layer.id)) throw new Error('manual_edit_topology_unavailable');
+      ids.add(layer.id);
+      const group = layer.kind === constants.LayerKind.GROUP;
+      rows.push({ id: layer.id, parent_id: parentId, name: layer.name, kind: group ? 'group' : String(layer.kind),
+        visible: layer.visible, opacity: layer.opacity, blend_mode: String(layer.blendMode), clipping: typeof layer.isClippingMask === 'boolean' ? layer.isClippingMask : null,
+        bounds: verifiedFootprintBounds(layer.boundsNoEffects ?? layer.bounds) });
+      if (group) visit(layer, layer.id);
+    }
+  };
+  visit(doc, null);
+  return rows;
+}
+
+async function prepareManualEditGroup(doc, spec, targetLayer, protectedIds = []) {
+  if (!spec || typeof spec.name !== 'string' || !spec.name.trim() || !Array.isArray(spec.member_layer_ids) || !spec.member_layer_ids.length
+    || spec.member_layer_ids.length > 128 || spec.member_layer_ids.some(id => !Number.isSafeInteger(id) || id <= 0)
+    || !Array.isArray(protectedIds) || protectedIds.some(id => !Number.isSafeInteger(id) || id <= 0)
+    || new Set(spec.member_layer_ids).size !== spec.member_layer_ids.length || !spec.member_layer_ids.includes(targetLayer?.id)) throw new Error('manual_edit_group_invalid');
+  const members = spec.member_layer_ids.map(id => findLayerByIdDom(doc, id));
+  if (members.some(layer => !layer || layer.kind === constants.LayerKind.GROUP || layer.isBackgroundLayer || layer.allLocked || typeof layer.isClippingMask !== 'boolean')) throw new Error('manual_edit_group_member_unavailable_or_clipped');
+  const topology = editLayerTopology(doc);
+  const parentId = topology.find(row => row.id === targetLayer.id)?.parent_id;
+  const parent = parentId == null ? null : findLayerByIdDom(doc, parentId);
+  const existing = parent && parent.kind === constants.LayerKind.GROUP && parent.name === spec.name;
+  if (members.length > 1 && !existing) throw new Error('manual_edit_group_existing_structure_unverified');
+  if (!existing && members.some(layer => layer.isClippingMask)) throw new Error('manual_edit_group_external_clipping');
+  if (existing && (parent.blendMode !== constants.BlendMode.PASSTHROUGH || parent.opacity !== 100 || parent.allLocked || parent.isClippingMask !== false
+    || Array.from(parent.layers).length !== members.length || Array.from(parent.layers).some(layer => !spec.member_layer_ids.includes(layer.id)))) throw new Error('manual_edit_group_foreign_or_effectful_parent');
+  const stationary = new Set(protectedIds);
+  for (let id = parentId; id != null; id = topology.find(row => row.id === id)?.parent_id) {
+    if (stationary.has(id)) throw new Error('manual_edit_group_protected_member');
+  }
+  if (members.some(layer => stationary.has(layer.id))) throw new Error('manual_edit_group_protected_member');
+  if (existing) {
+    const [descriptor] = await action.batchPlay([layerByIdDescriptor(parent.id)], { synchronousExecution: true });
+    if (!descriptor || descriptor._obj === 'error' || descriptor.hasUserMask === true || descriptor.hasVectorMask === true) throw new Error('manual_edit_group_masked_parent');
+  }
+  const siblings = parentLayerStack(doc, targetLayer);
+  const index = siblings.findIndex(layer => layer.id === targetLayer.id);
+  if (index < 0 || (index > 0 && siblings[index - 1].isClippingMask !== false)) throw new Error('manual_edit_group_clipping_boundary_unverified');
+  return { spec, members, parentId, existing: existing ? parent : null, topology, targetId: targetLayer.id };
+}
+
+async function finishManualEditGroup(doc, preparation, layer, placement) {
+  const { spec, members, parentId, existing, topology } = preparation;
+  const siblings = parentLayerStack(doc, layer);
+  const expectedMembers = siblings.filter(row => row.id === layer.id || spec.member_layer_ids.includes(row.id));
+  if (expectedMembers.length !== members.length + 1) throw new Error('manual_edit_group_sibling_mismatch');
+  const index = siblings.findIndex(row => row.id === layer.id);
+  const neighbor = siblings[index + (placement === 'BELOW' ? -1 : 1)];
+  if (neighbor?.id !== preparation.targetId || editLayerTopology(doc).find(row => row.id === layer.id)?.parent_id !== parentId) throw new Error('manual_edit_group_relative_order_unverified');
+  const group = existing ?? await doc.createLayerGroup({ name: spec.name, fromLayers: expectedMembers, blendMode: constants.BlendMode.PASSTHROUGH });
+  const actual = editLayerTopology(doc);
+  const groupRow = actual.find(row => row.id === group.id);
+  const expectedParent = existing ? topology.find(row => row.id === group.id)?.parent_id : parentId;
+  if (!groupRow || groupRow.kind !== 'group' || groupRow.name !== spec.name || groupRow.parent_id !== expectedParent
+    || group.blendMode !== constants.BlendMode.PASSTHROUGH || group.opacity !== 100 || group.isClippingMask !== false
+    || JSON.stringify(actual.filter(row => row.parent_id === group.id).map(row => row.id)) !== JSON.stringify(expectedMembers.map(row => row.id))) throw new Error('manual_edit_group_native_structure_mismatch');
+  // Preserve the entire pre-existing flattened stack and all stationary parent
+  // bindings; only the planned old members may acquire the newly created parent.
+  const oldIds = new Set(topology.map(row => row.id));
+  if (JSON.stringify(actual.filter(row => oldIds.has(row.id)).map(row => row.id)) !== JSON.stringify(topology.map(row => row.id))) throw new Error('manual_edit_group_native_order_changed');
+  for (const before of topology) {
+    const after = actual.find(row => row.id === before.id);
+    if (!after || (after.parent_id !== before.parent_id && !spec.member_layer_ids.includes(before.id))) throw new Error('manual_edit_group_native_foreign_parent_changed');
+    if (before.id !== group.id && (after.name !== before.name || after.kind !== before.kind || after.visible !== before.visible || after.opacity !== before.opacity || after.blend_mode !== before.blend_mode || after.clipping !== before.clipping)) throw new Error('manual_edit_group_native_layer_changed');
+  }
+  return { manual_edit_group_verified: true, group_id: group.id, group_name: group.name, member_layer_ids: expectedMembers.map(row => row.id) };
+}
+
 async function createLayerMutation(params = {}, probeBoundary = null) {
   const aboveLayerId = Number.isInteger(params.above_layer_id) && params.above_layer_id > 0
     ? params.above_layer_id
@@ -2358,7 +2435,7 @@ async function createLayerMutation(params = {}, probeBoundary = null) {
     throw new Error('Provide only one of above_layer_id or below_layer_id');
   }
   return executeModalWithResult(
-    async () => {
+    async (executionContext) => {
       probeBoundary?.();
       const prepared = await prepareLayerMutation(params, 'create_layer');
       const { doc, originalActiveLayerId } = prepared;
@@ -2378,10 +2455,15 @@ async function createLayerMutation(params = {}, probeBoundary = null) {
       const relativeToId = targetLayer?.id ?? null;
       const relativeToPath = targetLayer ? layerPathDom(targetLayer) : null;
       const options = typeof params.name === 'string' ? { name: params.name } : {};
+      const groupPlan = params.manual_edit_group === undefined ? null : await prepareManualEditGroup(doc, params.manual_edit_group, targetLayer, params.manual_edit_group?.protected_layer_ids);
+      if (groupPlan && (probeBoundary || explicitTargetId == null)) throw new Error('manual_edit_group_requires_explicit_placement');
       // Count the actual Photoshop History span inside this exclusive modal
       // transaction. Creating, repositioning and selecting a layer may add
       // more than one state; an assumed 1 would authorize an unsafe Undo.
       const beforeHistory = await readNativeHistoryCursor();
+      const suspension = groupPlan ? await executionContext.hostControl.suspendHistory({ documentID: doc.id, name: 'MCP Create Editable Component' }) : null;
+      let finalizationAttempted = false;
+      try {
       const layer = await doc.createLayer(constants.LayerKind.NORMAL, options);
       if (targetLayer && targetLayer.id !== layer.id) {
         await layer.move(
@@ -2391,6 +2473,7 @@ async function createLayerMutation(params = {}, probeBoundary = null) {
             : constants.ElementPlacement.PLACEBEFORE
         );
       }
+      const grouping = groupPlan ? await finishManualEditGroup(doc, groupPlan, layer, requestedPlacement) : {};
       await action.batchPlay(
         [selectLayerByIdDescriptor(layer.id)],
         { synchronousExecution: true }
@@ -2414,7 +2497,13 @@ async function createLayerMutation(params = {}, probeBoundary = null) {
         belowLayerId: belowNeighbor?.id ?? null,
         context,
         layerId: layer.id,
+        ...grouping,
       };
+      if (suspension != null) {
+        assertModalNotCancelled(executionContext);
+        finalizationAttempted = true;
+        await executionContext.hostControl.resumeHistory(suspension, true);
+      }
       const nativeHistorySteps = provenNativeHistorySteps(beforeHistory, await readNativeHistoryCursor());
       if (nativeHistorySteps !== undefined) {
         result.history_steps = nativeHistorySteps;
@@ -2427,6 +2516,10 @@ async function createLayerMutation(params = {}, probeBoundary = null) {
         result.relativeToPath = relativeToPath;
       }
       return result;
+      } catch (error) {
+        if (suspension != null && !finalizationAttempted) await executionContext.hostControl.resumeHistory(suspension, false);
+        throw error;
+      }
     },
     { commandName: 'MCP Create Layer' }
   );
@@ -4312,6 +4405,56 @@ async function encodePreviewPixels(documentId, sourceBounds, targetSize) {
   }
 }
 
+async function captureManualEditTopology(documentId, checks, executionContext) {
+  const result = { protocol: 'photoshop.edit_topology.v1', document_id: documentId, status: 'unknown', layers: [], underlay_checks: [] };
+  try {
+    const doc = Array.from(app.documents ?? []).find(row => row.id === documentId);
+    if (!doc) return result;
+    result.layers = editLayerTopology(doc);
+    result.status = 'observed';
+    let remaining = 1048576;
+    for (const check of (Array.isArray(checks) ? checks.slice(0, 16) : [])) {
+      const evidence = { semantic_id: check.semantic_id, layer_id: check.layer_id, bounds: check.bounds, status: 'unknown', content: 'not-assessed' };
+      result.underlay_checks.push(evidence);
+      try {
+        assertModalNotCancelled(executionContext);
+        const b = verifiedFootprintBounds(check.bounds);
+        const area = b && (b.right - b.left) * (b.bottom - b.top);
+        if (!b || !Object.values(b).every(Number.isSafeInteger) || b.left < 0 || b.top < 0 || b.right > Number(doc.width) || b.bottom > Number(doc.height) || area <= 0 || area > remaining || app.activeDocument?.id !== documentId) continue;
+        const target = findLayerByIdDom(doc, check.layer_id);
+        if (!target || target.kind !== constants.LayerKind.NORMAL || target.isClippingMask !== false || target.opacity !== 100 || target.visible !== true) continue;
+        // Raw alpha is not sufficient when masks or a parent can remove coverage.
+        // A neutral pass-through hierarchy (such as signboard + lettering) is
+        // allowed, but never infer coverage through a masked/effectful parent.
+        const chain = [target.id];
+        for (let id = result.layers.find(row => row.id === target.id)?.parent_id; id != null; id = result.layers.find(row => row.id === id)?.parent_id) chain.push(id);
+        if (chain.slice(1).some(id => { const parent = findLayerByIdDom(doc, id); return !parent || parent.blendMode !== constants.BlendMode.PASSTHROUGH || parent.opacity !== 100 || parent.visible !== true || parent.isClippingMask !== false; })) continue;
+        const descriptors = await action.batchPlay(chain.map(id => layerByIdDescriptor(id)), { synchronousExecution: true });
+        if (descriptors.length !== chain.length || descriptors.some(descriptor => !descriptor || descriptor._obj === 'error' || descriptor.hasUserMask === true || descriptor.hasVectorMask === true || (descriptor.fillOpacity !== undefined && numericValue(descriptor.fillOpacity) !== 100))) continue;
+        remaining -= area;
+        let opaque = 0;
+        for (let y = b.top; y < b.bottom; y += 512) for (let x = b.left; x < b.right; x += 512) {
+          assertModalNotCancelled(executionContext);
+          const tile = { left: x, top: y, right: Math.min(x + 512, b.right), bottom: Math.min(y + 512, b.bottom) };
+          let image;
+          try {
+            const read = await photoshop.imaging.getPixels({ documentID: documentId, layerID: target.id, sourceBounds: tile, componentSize: 8, colorSpace: 'RGB', applyAlpha: false });
+            image = read?.imageData;
+            const actual = verifiedFootprintBounds(read?.sourceBounds);
+            if (!image || !actual || read.level !== 0 || ![3,4].includes(image.components) || image.componentSize !== 8 || actual.left < tile.left || actual.top < tile.top || actual.right > tile.right || actual.bottom > tile.bottom || image.width !== actual.right - actual.left || image.height !== actual.bottom - actual.top) throw new Error('manual_edit_underlay_read_unverified');
+            const pixels = await image.getData({ chunky: true });
+            if (pixels.length !== image.width * image.height * image.components) throw new Error('manual_edit_underlay_read_unverified');
+            if (image.components === 3) opaque += image.width * image.height;
+            else for (let i = 3; i < pixels.length; i += 4) if (pixels[i] === 255) opaque++;
+          } finally { image?.dispose(); }
+        }
+        Object.assign(evidence, { status: opaque === area ? 'covered' : 'holes', checked_pixels: area, opaque_pixels: opaque });
+      } catch (error) { assertModalNotCancelled(executionContext); evidence.reason = String(error?.message ?? error); }
+    }
+  } catch (error) { assertModalNotCancelled(executionContext); result.status = 'unknown'; result.layers = []; result.reason = String(error?.message ?? error); }
+  return result;
+}
+
 async function capturePreview(params = {}, probeBoundary = null) {
   const requestedId = Number.isInteger(params.document_id) && params.document_id > 0
     ? params.document_id
@@ -4345,7 +4488,7 @@ async function capturePreview(params = {}, probeBoundary = null) {
     : null;
 
   return executeModalWithResult(
-    async () => {
+    async (executionContext) => {
       probeBoundary?.();
       const whole = await encodePreviewPixels(documentId, wholeBounds, wholeTarget);
       const focus = focusRegion && focusTarget
@@ -4364,6 +4507,7 @@ async function capturePreview(params = {}, probeBoundary = null) {
           canvasHeight: documentInfo.height,
         },
         ...(focus ? { focus } : {}),
+        ...(params.include_edit_topology === true ? { edit_topology: await captureManualEditTopology(documentId, params.edit_underlay_checks, executionContext) } : {}),
       };
     },
     { commandName: 'MCP Read Preview' }

@@ -16,6 +16,7 @@ export function guardCapabilities(env = process.env) {
     implementation_revision: '2026-10-12-brush-scope-recovery-v1',
     contour_geometry: { bezier_js: '6.1.4', clipper2_ts: '2.0.1-18', curve_tolerance_pixels: 0.25, explicit_clip_exclusions: true, new_mcp_tools: 0 },
     editable_scope: { inventory: 'scene_ownership_plan.units[].edit_axes', review: 'previous_observation.editable_scope_review',
+      manual_edit: 'scene_ownership_plan.units[].manual_edit', physical_evidence: 'same-frame edit_topology and bounded underlay alpha', manual_transform_undo: 'not certified by topology',
       checkpoints: ['ownership-scope-change', 'ordinary-whole-scene-critic', 'final-review'],
       unchanged_component_scope: 'reuse', arbitrary_object_recognition: false },
     chat_critic: { default: 'same-chat-role', response: 'previous_observation.critic_review',

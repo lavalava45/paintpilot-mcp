@@ -97,6 +97,14 @@ Declare each part requiring independent hide/recolor/move/material/light/mask/ro
 as a semantic unit with edit_axes and its own owner/layer. This applies to arbitrary objects;
 subject_kind=single-component/continuous-field is a provisional classification, never proof
 of completeness. Inseparable accents and any number of marks can stay on their component.
+For either painting profile, plan a realistic manual edit of each meaningful new component before
+its first mark in the existing scene_ownership_plan: manual_edit action, meaningful layer_name,
+stationary_semantic_ids, and local underlay reserve/reveal_bounds when moving or scaling over
+painted content. Attached independently editable parts may share a semantic transform_group;
+the second physical layer creates it. Never group unrelated shadows/highlights. Cast shadows stay
+on the receiving surface; scene-wide correction stays separate at the top. Nose + highlight move
+together while muzzle/eyes remain fixed; sign + lettering move together while lettering can be
+replaced. A single layer is enough for inseparable accents. Preserve bindings and masks.
 At artistic_review.editable_scope.required, compare the original brief, exact image, part
 inventory and actual owner/layer bindings. Return previous_observation.editable_scope_review:
 exact request_id; each required semantic_id/layer_id/status/visible; unmapped_parts names
@@ -104,6 +112,10 @@ undeclared independently editable content and its current owner. Composite appea
 cannot prove separation: use available read-only evidence or unknown. Unpainted declarations
 are missing with layer_id=null and remain creatable. Report discoveries during any review;
 unchanged same-part work reuses accepted inventory without an extra questionnaire or call.
+Use the delivered manual_edit_evidence and manual_edit_review for planned edits. Actual layer
+IDs/parents and local alpha coverage are evidence, not proof of hidden color or successful manual
+transform/Undo. Unknown structure or reserve stays repairable debt; do not claim completion from
+names, declared intent, or an opaque but baked old contour.
 Combined owners are frozen for continuation/raw/keep. Preserve their pixels; add replacement
 units and new distinct layers. Confirm replacements in a whole-scene review; never clear debt
 by relabelling or saving old pixels. Request review_scope=whole-scene on the existing

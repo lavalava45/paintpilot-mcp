@@ -154,6 +154,7 @@ export async function runPreview(router: PhotoshopBackendRouter, args: Args): Pr
       maxDimension,
       quality,
       ...(focusRegion ? { focusRegion, focusMaxDimension } : {}),
+      ...(args.include_edit_topology === true ? { includeEditTopology: true, editUnderlayChecks: args.edit_underlay_checks as import('../platform/uxp-bridge-client.js').UxpPreviewRequest['edit_underlay_checks'] } : {}),
     });
 
     wholeTemp = capture.whole.path;
@@ -227,6 +228,7 @@ export async function runPreview(router: PhotoshopBackendRouter, args: Args): Pr
         capture_spec: { max_dimension_px: maxDimension, quality },
         include_image: includeImage,
         ...canvasMetadata(capture.whole),
+        ...(capture.editTopology ? { edit_topology: capture.editTopology } : {}),
         ...(materializedPath ? { materialized_path: materializedPath } : {}),
         ...(focusMeta ? { focus: focusMeta } : {}),
       }, null, 2),

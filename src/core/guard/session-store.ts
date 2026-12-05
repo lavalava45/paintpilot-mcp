@@ -112,7 +112,7 @@ import {
   softDominanceContextForOperation,
   softDominanceRiskForOperation,
 } from './soft-dominance-review.js';
-import { normalizeSceneOwnershipPlan, extendSceneOwnershipPlan, sceneOwnershipOwnerIds, sceneComponentScopeIssue, sceneScaffoldScopeIssue } from '../scene-ownership-plan.js';
+import { normalizeSceneOwnershipPlan, extendSceneOwnershipPlan, sceneOwnershipOwnerIds, sceneComponentScopeIssue, sceneScaffoldScopeIssue, manualEditCreation } from '../scene-ownership-plan.js';
 import { normalizeSceneGeometryModel } from '../scene-geometry-model.js';
 import { lightingColorBindingStaleness, normalizeSceneLightingColorModel } from '../scene-lighting-color-model.js';
 import { normalizeImagingPreflight } from '../imaging-preflight.js';
@@ -6662,6 +6662,27 @@ export class SessionStore {
     const documentId = args.document_id;
     const documentState = (projectionContext ? projectionContext.paintingState : this.paintingState()).documents?.[String(documentId)];
     const rollbackMutation = isRollbackMutation(request);
+    if (args.manual_edit_group !== undefined) add('manual_edit_group_derived_only: standalone group mutation is not authorized');
+    const creates = Array.isArray(args.steps) ? args.steps.filter(step => step.tool === 'photoshop_create_layer') : [];
+    if (creates.length && !rollbackMutation) capture(() => {
+      const durable = this.sceneOwnershipPlan(documentId, projectionContext?.records, projectionContext);
+      const supplied = request.scene_ownership_plan ? normalizeSceneOwnershipPlan(request.scene_ownership_plan) : undefined;
+      const plan = durable ? extendSceneOwnershipPlan(normalizeSceneOwnershipPlan(durable), supplied) : supplied;
+      const owners = plan ? this.semanticLayerOwners(documentId, projectionContext?.records, projectionContext) : [];
+      const expected = plan && args.logical_layer?.hypothesis_id ? manualEditCreation(plan, args.logical_layer.hypothesis_id, owners)?.manual_edit_group : undefined;
+      for (const step of creates) {
+        const actual = step.args?.manual_edit_group;
+        if (!expected && actual === undefined) continue;
+        const protectedIds = Array.isArray(args.protected_layer_ids) ? args.protected_layer_ids : [];
+        if (!expected || !actual || actual.name !== expected.name || JSON.stringify(actual.member_layer_ids) !== JSON.stringify(expected.member_layer_ids)
+          || JSON.stringify(actual.protected_layer_ids) !== JSON.stringify(protectedIds)
+          || expected.member_layer_ids.some(id => protectedIds.includes(id))) throw new Error('manual_edit_group_authority_mismatch');
+        for (const owner of owners.filter(row => expected.member_layer_ids.includes(row.layer_id))) {
+          const issue = editableOwnerScopeIssue(documentState?.editable_scope_debt, owner.hypothesis_id);
+          if (issue) throw new Error(issue.message);
+        }
+      }
+    });
     if (isVisual(request?.tool) && !rollbackMutation && request?.tool !== 'photoshop_delete_layer') {
       const durable = this.sceneOwnershipPlan(documentId, projectionContext?.records, projectionContext);
       if (durable) capture(() => {

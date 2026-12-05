@@ -3,6 +3,7 @@ import type { ToolDefinition, ToolHandler } from '../core/tool-registry.js';
 import type { PhotoshopConnection } from '../platform/connection.js';
 import { PhotoshopBackendRouter } from '../platform/photoshop-backend.js';
 import { runCapabilities, runPreview, runStateRead } from './state-operations.js';
+import { MANUAL_EDIT_BOUNDS_SCHEMA } from '../core/scene-ownership-plan.js';
 
 type InputSchema = ToolDefinition['tool']['inputSchema'];
 
@@ -39,6 +40,8 @@ const PREVIEW_INPUT: InputSchema = {
     },
     focus_region: REGION_SCHEMA,
     focus_max_dimension_px: { type: 'number', description: 'Maximum long edge for focus_region (default 1200)', default: 1200 },
+    include_edit_topology: { type: 'boolean', description: 'Guard-derived optional actual layer tree from the same preview modal.' },
+    edit_underlay_checks: { type: 'array', maxItems: 16, items: { type: 'object', additionalProperties: false, required: ['semantic_id','layer_id','bounds'], properties: { semantic_id: { type: 'string' }, layer_id: { type: 'integer', minimum: 1 }, bounds: MANUAL_EDIT_BOUNDS_SCHEMA } } },
   },
 };
 

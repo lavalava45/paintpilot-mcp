@@ -465,6 +465,7 @@ export async function invokeUxpCreateLayer(params: {
   name?: string;
   above_layer_id?: number;
   below_layer_id?: number;
+  manual_edit_group?: { name: string; member_layer_ids: number[]; protected_layer_ids: number[] };
 }) {
   return invokeUxpRecordWithParams('create_layer', params, 'uxp_create_layer_failed');
 }
@@ -1053,6 +1054,8 @@ export interface UxpPreviewRequest {
   max_dimension_px: number;
   focus_region?: { left: number; top: number; right: number; bottom: number };
   focus_max_dimension_px?: number;
+  include_edit_topology?: boolean;
+  edit_underlay_checks?: Array<{ semantic_id: string; layer_id: number; bounds: import('../core/scene-ownership-plan.js').ManualEditBounds }>;
 }
 
 export async function invokeUxpCapturePreview(

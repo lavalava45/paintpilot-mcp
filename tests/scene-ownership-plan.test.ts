@@ -9,6 +9,8 @@ import {
   sceneOwnershipContinuationSchema,
   sceneOwnershipOwnerIds,
   sceneOwnershipUnitsForOwner,
+  manualEditCreation,
+  manualEditPreviewArgs,
 } from '../src/core/scene-ownership-plan.js';
 import { collectSchemaErrors, compileGuardCycle } from '../src/core/guard/cycle-compiler.js';
 import { createGuardTools } from '../src/tools/guard-tools.js';
@@ -31,6 +33,45 @@ function unit(
 }
 
 describe('scene ownership plan', () => {
+  it.each(['simple_graphic','nontrivial_painting'])('compiles actual delayed grouping for %s without new planning call', async profile => {
+    const group = { id: 'nose-group', name: 'Нос' };
+    const plan = normalizeSceneOwnershipPlan({ plan_id: 'portrait-edit', units: [
+      unit('eyes'), unit('muzzle'),
+      { ...unit('nose'), manual_edit: { action: 'move', layer_name: 'Нос', stationary_semantic_ids: ['eyes','muzzle'], transform_group: group,
+        underlay: { semantic_id: 'muzzle', reserve: 'Paint the continuous base beneath nose', reveal_bounds: {left: 10, top: 10, right: 50, bottom: 50} } } },
+      { ...unit('highlight'), manual_edit: { action: 'recolor', layer_name: 'Блик носа', stationary_semantic_ids: ['eyes','muzzle'], transform_group: group, lighting: 'attached' } },
+      { ...unit('shadow'), manual_edit: { action: 'mask', layer_name: 'Тень носа на морде', stationary_semantic_ids: ['eyes','nose'], lighting: 'cast-shadow', receiver_semantic_id: 'muzzle' } },
+    ], objects: ['eyes','muzzle','nose','highlight','shadow'].map(id => ({ object_id: id, subject_kind: 'single-component', kind: 'single-part', component_semantic_ids: [id] })) });
+    const owners = [{ hypothesis_id: 'muzzle', layer_id: 2 }, { hypothesis_id: 'eyes', layer_id: 3 }];
+    expect(manualEditCreation(plan,'nose',owners)).toEqual({ name: 'Нос', above_layer_id:2 });
+    expect(manualEditCreation(plan,'highlight',[...owners,{hypothesis_id:'nose',layer_id:4}])).toEqual({ name:'Блик носа', manual_edit_group: { name:'Нос',member_layer_ids:[4] } });
+    expect(manualEditCreation(plan,'shadow',[...owners,{hypothesis_id:'nose',layer_id:4}])).toEqual({ name:'Тень носа на морде',above_layer_id:2 });
+    const registry = new ToolRegistry();
+    for (const name of ['photoshop_create_layer','photoshop_paint_regions','photoshop_get_preview','photoshop_execute_visual_microplan']) registry.register(name, {
+      tool: { name, inputSchema: {type:'object'} }, handler: async () => { throw new Error('compile only'); }
+    });
+    const pass = (id: string, name: string) => ({ request_key: id, problem_id: id, document_id: 42, goal: 'Add bounded independent '+id, stage: 'GLOBAL_BLOCK_IN', scale: 'global',
+      scene_ownership_plan: plan, logical_layer: { decision:'create-new', hypothesis_id:id, hypothesis:'Independent '+id, rollback_value:'moderate', expected_independent_rollback:true, layer_name:name,
+        physical_role:'opaque-mass', opacity_role:'opaque', depth_relations:[] },
+      layer_separation_check: { change_kind:'new-object', substantial:true,rollback_value:'moderate',independent_adjustment_expected:true },
+      protected_layer_ids: [2,3], actions: [{id:'layer',tool:'photoshop_create_layer',args:{name}}, {id:'paint',tool:'photoshop_paint_regions',args:{regions:[{ id,layer_id:'$steps.layer.details.layerId', color:{red:40,green:50,blue:60},contours:[{points:[{x:10,y:10},{x:30,y:10},{x:20,y:30}]}]}]}}] });
+    const compile = (next_pass: any, bindings: any[]) => compileGuardCycle({next_pass}, {
+      compactPassContext: () => ({ painting_profile:profile,scene_ownership_plan:plan,logical_layer_owners:bindings,stage:'GLOBAL_BLOCK_IN',has_visual_frame:true }),
+      collectClosePreviousErrors: () => [], collectPreflightErrors: () => [],
+    } as any,registry);
+    const first = await compile(pass('nose','Нос'),owners);
+    expect(first.violations).toEqual([]);
+    const firstSteps = (first.nextOperation as any).args.steps;
+    expect(firstSteps.find((row:any)=>row.tool==='photoshop_create_layer').args.manual_edit_group).toBeUndefined();
+    const second = await compile(pass('highlight','Блик носа'),[...owners,{hypothesis_id:'nose',layer_id:4}]);
+    expect(second.violations).toEqual([]);
+    const steps = (second.nextOperation as any).args.steps;
+    expect(steps.find((row:any)=>row.tool==='photoshop_create_layer').args).toMatchObject({ above_layer_id:4,manual_edit_group:{name:'Нос',member_layer_ids:[4],protected_layer_ids:[2,3]} });
+    expect(steps.filter((row:any)=>row.tool==='photoshop_get_preview')).toHaveLength(1);
+    expect(steps.at(-1).args).toMatchObject(manualEditPreviewArgs(plan,owners));
+    const unsafe = {...pass('highlight','Блик носа'),protected_layer_ids:[2,3,4]};
+    expect((await compile(unsafe,[...owners,{hypothesis_id:'nose',layer_id:4}])).violations.some(v=>v.code==='manual_edit_group_invalid')).toBe(true);
+  });
   it('normalizes independent, continuous-field and temporary semantic units without imposing one-object-per-layer', () => {
     const plan = normalizeSceneOwnershipPlan({
       plan_id: 'scene-owners',

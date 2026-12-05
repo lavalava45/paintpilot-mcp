@@ -60,6 +60,7 @@ export function createLayerTools(
       name: { type: 'string', description: 'Name for the new layer (optional)' },
       above_layer_id: { type: 'number', description: 'Place the new layer immediately above this stable layer id' },
       below_layer_id: { type: 'number', description: 'Place the new layer immediately below this stable layer id' },
+      manual_edit_group: { type: 'object', additionalProperties: false, description: 'Guard-derived only, from scene_ownership_plan and actual owner bindings. Do not author this field in next_pass.', required: ['name','member_layer_ids','protected_layer_ids'], properties: { name: { type: 'string', minLength: 1 }, member_layer_ids: { type: 'array', minItems: 1, maxItems: 128, uniqueItems: true, items: { type: 'integer', minimum: 1 } }, protected_layer_ids: { type: 'array', uniqueItems: true, items: { type: 'integer', minimum: 1 } } } },
     }), (args) => runCreateLayer(router, args)),
 
     layerTool(

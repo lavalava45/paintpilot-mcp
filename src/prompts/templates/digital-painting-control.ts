@@ -1,5 +1,6 @@
 import { PHOTOSHOP_DRAWING_ROUTE } from '../host-guidance.js';
 import { DEPICTION_DETAIL_GUIDANCE } from '../../core/depiction-detail.js';
+import { MANUAL_EDIT_GUIDANCE } from '../../core/scene-ownership-plan.js';
 import {
   readChoiceArg as argEnum,
   readIntegerArg as argInt,
@@ -109,7 +110,7 @@ export const digitalPaintingControlTemplate: PhotoshopPromptTemplate = {
       `- EXECUTION BRIEF: preserve original_brief verbatim. Map aspirational style/finish to proven Photoshop methods and short SINGLE-OWNER passes; never invent photorealism, watercolor brushes or guaranteed detail, or omit required subjects. installed-brush-preset executes paint_strokes; region-block-in executes paint_regions. A missing project art_run requires a separate setup action before mutation, not a style warning.`,
       `- PASS LIMITS: one VisualMicroPlan = one rollback unit, <=1 new layer, 1–4 contiguous compatible mutations; preparation first. Limits come from actions; a pass is not an artistic stage.`,
       `- SUBJECT MILESTONE: nontrivial_painting starts with requested subject/recognition cues. In simple_graphic only, the first execution may be ONE independent paper/sky/canvas field; then establish subject/setting cues in bounded owner passes before polishing. Never call the initial sky field complete, or combine sky, cottages, trees, canal and boats as one owner. Director optional; empty-canvas value_check omitted or pending/observed=false.`,
-      `- EDITABLE COMPONENTS: predeclare scene_ownership_plan objects/units. ${DEPICTION_DETAIL_GUIDANCE}`,
+      `- EDITABLE COMPONENTS: predeclare scene_ownership_plan objects/units. ${DEPICTION_DETAIL_GUIDANCE} ${MANUAL_EDIT_GUIDANCE}`,
       `- NO SOURCE DURING ART: use method selection.execution_contract.allowed_commands, input_schema and next_pass skeleton. If missing, retrieve exact public schema once via Guard capabilities(tool_names); no invented aliases or src/tests/dist inspection. Apply all field_correction_packet items together; Guard derives technical pins, not art decisions. If blocked, report cause. Closed target: reconcile(id,outcome=abandoned,document_closed_confirmed=true,reason).`,
       `- LAYER SEPARATION CHECK: substantial independent object/material/light/plane uses create-new/temporary-hypothesis, never layer per stroke. protected_layer_ids protects accepted ids; protected_regions is descriptive only. Replacement needs replace_protected_layer_ids.`,
       `- COMMENTARY: technical=developer/debug telemetry only; artistic=artist-facing visual reasoning plus practical Photoshop craft/settings; mixed=artistic first + compact separated debug note. In ru use natural, good Russian for concise tutorial rationale; never expose private chain-of-thought. Sticky режим техника|художник|вместе + detail. Use presentation_context.language (ru/en/es/pt-BR/de/fr; auto=conversation language) for all user-visible text, including root first-person goal; no fixed prefix. State intent/change, not completion. Guard reuses artistic_commentary; no duplication.`,

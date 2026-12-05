@@ -19,6 +19,9 @@ export async function runCreateLayer(router: PhotoshopBackendRouter, args: Layer
   const name = typeof args.name === 'string' ? args.name : undefined;
   const above = positiveInteger(args.above_layer_id);
   const below = positiveInteger(args.below_layer_id);
+  const group = args.manual_edit_group as { name: string; member_layer_ids: number[]; protected_layer_ids: number[] } | undefined;
+  if (group !== undefined && (!group || typeof group.name !== 'string' || !group.name.trim() || !Array.isArray(group.member_layer_ids) || !group.member_layer_ids.length || group.member_layer_ids.length > 128 || new Set(group.member_layer_ids).size !== group.member_layer_ids.length || group.member_layer_ids.some(id => positiveInteger(id) !== id) || !group.member_layer_ids.includes(above ?? below ?? 0))) return invalid('manual_edit_group requires exact unique members and relative placement within them');
+  if (group && (!Array.isArray(group.protected_layer_ids) || group.protected_layer_ids.some(id => positiveInteger(id) !== id || group.member_layer_ids.includes(id)))) return invalid('manual_edit_group protected layer conflict');
 
   if (args.above_layer_id !== undefined && above === undefined) return invalid('above_layer_id must be a positive integer');
   if (args.below_layer_id !== undefined && below === undefined) return invalid('below_layer_id must be a positive integer');
@@ -32,9 +35,17 @@ export async function runCreateLayer(router: PhotoshopBackendRouter, args: Layer
       ...(name === undefined ? {} : { name }),
       ...(above === undefined ? {} : { above_layer_id: above }),
       ...(below === undefined ? {} : { below_layer_id: below }),
+      ...(group ? { manual_edit_group: group } : {}),
     });
     if (!outcome.ok || !outcome.data) {
       return atomicFailureFromError(new Error(outcome.error ?? 'uxp_create_layer_failed'));
+    }
+    if (group) {
+      const receipt = outcome.data;
+      const expected = [...group.member_layer_ids, receipt.layerId].sort();
+      if (receipt.manual_edit_group_verified !== true || !positiveInteger(receipt.group_id) || !positiveInteger(receipt.layerId)
+        || receipt.group_name !== group.name || !Array.isArray(receipt.member_layer_ids)
+        || JSON.stringify([...receipt.member_layer_ids].sort()) !== JSON.stringify(expected)) return atomicFailureFromError(new Error('manual_edit_group_native_receipt_missing'));
     }
     return atomicSuccess(
       `Layer created: ${String(outcome.data.layerName ?? name ?? 'unnamed')}`,

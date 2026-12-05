@@ -8,7 +8,48 @@ export const SCENE_OWNERSHIP_EDITABILITY = [
   'temporary',
 ] as const;
 
-export const SCENE_EDIT_AXES = ['visibility', 'color', 'material', 'lighting', 'position', 'mask', 'rollback'] as const;
+export const SCENE_EDIT_AXES = ['visibility', 'color', 'material', 'lighting', 'position', 'mask', 'rollback', 'scale'] as const;
+
+export const MANUAL_EDIT_GUIDANCE = 'Before the first mark of a meaningful component, consider a likely manual edit at final viewing scale: move, scale, recolor, hide or mask. Keep independent neighbours separate; keep inseparable marks together. Use manual_edit to record the likely edit, stationary semantic parts and the necessary underpainting reserve. Separate cast shadows on their receiving surface from attached form shading. Give related independently editable layers the same transform_group id and descriptive name only when they should move together; the second layer creates the group. Do not group unrelated lights or shadows. Keep scene-wide correction separate. Names and planned reserve do not prove actual pixels or manual Undo.';
+
+export interface SceneManualEdit {
+  action: 'move' | 'scale' | 'recolor' | 'hide' | 'mask';
+  layer_name: string;
+  stationary_semantic_ids: string[];
+  underlay?: { semantic_id: string; reserve: string; reveal_bounds?: ManualEditBounds };
+  transform_group?: { id: string; name: string };
+  lighting?: 'attached' | 'cast-shadow' | 'scene-wide';
+  receiver_semantic_id?: string;
+}
+export interface ManualEditBounds { left: number; top: number; right: number; bottom: number }
+export const MANUAL_EDIT_BOUNDS_SCHEMA = { type: 'object', additionalProperties: false, required: ['left','top','right','bottom'], properties: Object.fromEntries(['left','top','right','bottom'].map(key => [key, { type: 'integer', minimum: 0 }])) };
+function manualEditBounds(value: unknown): ManualEditBounds {
+  const b = value as ManualEditBounds;
+  if (!b || typeof b !== 'object' || Object.keys(b).length !== 4 || !['left','top','right','bottom'].every(key => Number.isSafeInteger(b[key as keyof ManualEditBounds]) && b[key as keyof ManualEditBounds] >= 0) || b.right <= b.left || b.bottom <= b.top) throw new Error('manual_edit reveal_bounds requires positive document-pixel rectangle');
+  return { left: b.left, top: b.top, right: b.right, bottom: b.bottom };
+}
+
+const manualEditActions = ['move', 'scale', 'recolor', 'hide', 'mask'] as const;
+const manualLightingKinds = ['attached', 'cast-shadow', 'scene-wide'] as const;
+function normalizeManualEdit(value: unknown, path: string): SceneManualEdit {
+  const row = value as Record<string, any>;
+  if (!row || typeof row !== 'object' || Array.isArray(row) || Object.keys(row).some(k => !['action','layer_name','stationary_semantic_ids','underlay','transform_group','lighting','receiver_semantic_id'].includes(k))) throw new Error(`${path}: invalid manual_edit`);
+  if (!manualEditActions.includes(row.action)) throw new Error(`${path}.action: invalid expected edit`);
+  const ids = row.stationary_semantic_ids;
+  if (!Array.isArray(ids) || ids.length > 128 || new Set(ids).size !== ids.length) throw new Error(`${path}.stationary_semantic_ids: expected unique semantic ids`);
+  const group = row.transform_group;
+  const underlay = row.underlay;
+  if (group !== undefined && (!group || typeof group !== 'object' || Object.keys(group).some(k => !['id','name'].includes(k)))) throw new Error(`${path}.transform_group invalid`);
+  if (underlay !== undefined && (!underlay || typeof underlay !== 'object' || Object.keys(underlay).some(k => !['semantic_id','reserve','reveal_bounds'].includes(k)))) throw new Error(`${path}.underlay invalid`);
+  if (row.lighting !== undefined && !manualLightingKinds.includes(row.lighting)) throw new Error(`${path}.lighting invalid`);
+  if (row.lighting === 'cast-shadow' && !row.receiver_semantic_id) throw new Error(`${path}: cast-shadow requires receiver_semantic_id`);
+  if (row.receiver_semantic_id !== undefined && row.lighting !== 'cast-shadow') throw new Error(`${path}: receiver only applies to cast-shadow`);
+  if (group && ['cast-shadow','scene-wide'].includes(row.lighting)) throw new Error(`${path}: cast-shadow/scene-wide corrections must remain outside object transform group`);
+  return { action: row.action, layer_name: requiredString(row.layer_name, `${path}.layer_name`), stationary_semantic_ids: ids.map((id, i) => stableId(id, `${path}.stationary_semantic_ids[${i}]`)).sort(),
+    ...(group ? { transform_group: { id: stableId(group.id, `${path}.transform_group.id`), name: requiredString(group.name, `${path}.transform_group.name`) } } : {}),
+    ...(underlay ? { underlay: { semantic_id: stableId(underlay.semantic_id, `${path}.underlay.semantic_id`), reserve: requiredString(underlay.reserve, `${path}.underlay.reserve`, 10), ...(underlay.reveal_bounds !== undefined ? { reveal_bounds: manualEditBounds(underlay.reveal_bounds) } : {}) } } : {}),
+    ...(row.lighting ? { lighting: row.lighting } : {}), ...(row.receiver_semantic_id ? { receiver_semantic_id: stableId(row.receiver_semantic_id, `${path}.receiver_semantic_id`) } : {}) };
+}
 
 export type SceneOwnershipEditability = (typeof SCENE_OWNERSHIP_EDITABILITY)[number];
 
@@ -26,6 +67,7 @@ export interface SceneOwnershipUnit {
   rationale?: string;
   /** Absent only in retained historical plans/scaffolds. */
   edit_axes?: string[];
+  manual_edit?: SceneManualEdit;
 }
 
 export interface SceneOwnershipSharedOwnerJustification {
@@ -106,7 +148,7 @@ export function normalizeSceneOwnershipPlan(value: unknown): SceneOwnershipPlan 
     }
     if (unit.edit_axes !== undefined && (!Array.isArray(unit.edit_axes) || !unit.edit_axes.length
       || unit.edit_axes.some(axis => !SCENE_EDIT_AXES.includes(axis)) || new Set(unit.edit_axes).size !== unit.edit_axes.length))
-      throw new Error(`scene_ownership_plan.units[${index}].edit_axes requires unique visibility|color|material|lighting|position|mask|rollback values`);
+      throw new Error(`scene_ownership_plan.units[${index}].edit_axes requires unique visibility|color|material|lighting|position|mask|rollback|scale values`);
     const rationale = unit.rationale === undefined
       ? undefined
       : requiredString(unit.rationale, `scene_ownership_plan.units[${index}].rationale`);
@@ -117,6 +159,7 @@ export function normalizeSceneOwnershipPlan(value: unknown): SceneOwnershipPlan 
       editability,
       ...(unit.edit_axes !== undefined ? { edit_axes: [...unit.edit_axes].sort() } : {}),
       ...(rationale ? { rationale } : {}),
+      ...(unit.manual_edit !== undefined ? { manual_edit: normalizeManualEdit(unit.manual_edit, `scene_ownership_plan.units[${index}].manual_edit`) } : {}),
     };
   });
 
@@ -125,6 +168,26 @@ export function normalizeSceneOwnershipPlan(value: unknown): SceneOwnershipPlan 
     const group = byOwner.get(unit.owner_id) ?? [];
     group.push(unit);
     byOwner.set(unit.owner_id, group);
+  }
+
+  const groupNames = new Map<string, string>();
+  const ownerEdits = new Map<string, SceneManualEdit>();
+  for (const unit of units) {
+    const edit = unit.manual_edit;
+    if (!edit) continue;
+    const previousEdit = ownerEdits.get(unit.owner_id);
+    if (previousEdit && JSON.stringify(previousEdit) !== JSON.stringify(edit)) throw new Error('manual_edit shared owner must have one coherent correction scope');
+    ownerEdits.set(unit.owner_id, edit);
+    const group = edit.transform_group;
+    if (group) {
+      if (unit.editability !== 'independent' || byOwner.get(unit.owner_id)?.length !== 1) throw new Error('manual_edit transform group requires distinct independent owners');
+      if (groupNames.has(group.id) && groupNames.get(group.id) !== group.name) throw new Error('manual_edit transform group name conflict');
+      groupNames.set(group.id, group.name);
+    }
+    for (const id of [...edit.stationary_semantic_ids, ...(edit.underlay ? [edit.underlay.semantic_id] : []), ...(edit.receiver_semantic_id ? [edit.receiver_semantic_id] : [])]) {
+      const other = units.find(row => row.semantic_id === id);
+      if (!other || other.owner_id === unit.owner_id || (group && ['move','scale'].includes(edit.action) && other.manual_edit?.transform_group?.id === group.id)) throw new Error(`manual_edit ${unit.semantic_id}: stationary/underlay/receiver ${id} must have a distinct owner outside the moving scope`);
+    }
   }
 
   const sharedRowsRaw = raw.shared_owner_justifications === undefined
@@ -252,6 +315,41 @@ export function sceneOwnershipOwnerIds(plan: SceneOwnershipPlan): string[] {
 
 export function sceneOwnershipUnitsForOwner(plan: SceneOwnershipPlan, ownerId: string): SceneOwnershipUnit[] {
   return plan.units.filter(unit => unit.owner_id === ownerId);
+}
+
+/** Derived only from the durable plan and existing owner bindings, never names. */
+export function manualEditCreation(plan: SceneOwnershipPlan, ownerId: string, owners: readonly Record<string, unknown>[]): { name: string; manual_edit_group?: { name: string; member_layer_ids: number[] }; above_layer_id?: number } | undefined {
+  const edit = plan.units.find(unit => unit.owner_id === ownerId && unit.manual_edit)?.manual_edit;
+  if (!edit) return undefined;
+  const group = edit.transform_group;
+  const members = group ? plan.units.filter(unit => unit.owner_id !== ownerId && unit.manual_edit?.transform_group?.id === group.id) : [];
+  const ids = members.flatMap(unit => {
+    const bindings = owners.filter(owner => owner.hypothesis_id === unit.owner_id);
+    if (!bindings.length) return [];
+    if (bindings.length !== 1 || !Number.isSafeInteger(bindings[0].layer_id) || Number(bindings[0].layer_id) <= 0
+      || (Array.isArray(bindings[0].physical_layer_ids) && bindings[0].physical_layer_ids.length > 1)) throw new Error('manual_edit_group_owner_binding_ambiguous');
+    return [Number(bindings[0].layer_id)];
+  });
+  if (new Set(ids).size !== ids.length) throw new Error('manual_edit_group_owner_binding_ambiguous');
+  const receiver = edit.receiver_semantic_id ?? edit.underlay?.semantic_id;
+  const receiverOwner = plan.units.find(unit => unit.semantic_id === receiver)?.owner_id;
+  const receiverBindings = receiverOwner ? owners.filter(owner => owner.hypothesis_id === receiverOwner) : [];
+  const anchor = receiverBindings.length === 1 && Number.isSafeInteger(receiverBindings[0].layer_id) && Number(receiverBindings[0].layer_id) > 0 ? Number(receiverBindings[0].layer_id) : undefined;
+  return { name: edit.layer_name, ...(group && ids.length ? { manual_edit_group: { name: group.name, member_layer_ids: ids } } : anchor ? { above_layer_id: anchor } : {}) };
+}
+
+/** Optional readback on the existing AFTER capture. No new public call. */
+export function manualEditPreviewArgs(plan: SceneOwnershipPlan | undefined, owners: readonly Record<string, unknown>[]): { include_edit_topology?: boolean; edit_underlay_checks?: Array<{ semantic_id: string; layer_id: number; bounds: ManualEditBounds }> } {
+  if (!plan?.units.some(unit => unit.manual_edit)) return {};
+  const checks = plan.units.flatMap(unit => {
+    const base = unit.manual_edit?.underlay;
+    if (!base?.reveal_bounds) return [];
+    const baseOwner = plan.units.find(candidate => candidate.semantic_id === base.semantic_id)?.owner_id;
+    const bindings = owners.filter(owner => owner.hypothesis_id === baseOwner);
+    if (bindings.length !== 1 || !Number.isSafeInteger(bindings[0].layer_id) || Number(bindings[0].layer_id) <= 0) return [];
+    return [{ semantic_id: unit.semantic_id, layer_id: Number(bindings[0].layer_id), bounds: base.reveal_bounds }];
+  });
+  return { include_edit_topology: true, ...(checks.length ? { edit_underlay_checks: checks.slice(0, 16) } : {}) };
 }
 
 /** Enforce editing scope at creation, continuation and promotion, independent of the rendering profile.
@@ -449,7 +547,14 @@ export function sceneOwnershipPlanSchema(description?: string): Record<string, u
             owner_id: { type: 'string' },
             role: { type: 'string', minLength: 4 },
             editability: { type: 'string', enum: [...SCENE_OWNERSHIP_EDITABILITY], description: 'independent denotes one genuinely editable component, including temporary component experiments. temporary is a composition scaffold: initial pass only, then frozen; no continuation, adjust or keep. Extend the plan with independent component owners instead.' },
-            edit_axes: { type: 'array', minItems: 1, maxItems: 7, uniqueItems: true, items: { type: 'string', enum: [...SCENE_EDIT_AXES] }, description: 'Required for editable component creation/continuation. Identify edits that must remain independent. Add a separate unit/owner for each independently hideable/recolorable/movable/material/light/mask/rollback part. Inseparable accents may share their component regardless of mark count. Historical bindings may be enriched without changing ownership.' },
+            edit_axes: { type: 'array', minItems: 1, maxItems: 8, uniqueItems: true, items: { type: 'string', enum: [...SCENE_EDIT_AXES] }, description: 'Required for editable component creation/continuation. Identify edits that must remain independent. Add a separate unit/owner for meaningful independent editing, not every mark. Historical bindings may be enriched without changing ownership.' },
+            manual_edit: { type: 'object', additionalProperties: false, description: MANUAL_EDIT_GUIDANCE, required: ['action','layer_name','stationary_semantic_ids'], properties: {
+              action: { type: 'string', enum: [...manualEditActions] }, layer_name: { type: 'string', minLength: 1 },
+              stationary_semantic_ids: { type: 'array', maxItems: 128, uniqueItems: true, items: { type: 'string' } },
+              transform_group: { type: 'object', additionalProperties: false, required: ['id','name'], properties: { id: { type: 'string' }, name: { type: 'string', minLength: 1 } } },
+              underlay: { type: 'object', additionalProperties: false, required: ['semantic_id','reserve'], properties: { semantic_id: { type: 'string' }, reserve: { type: 'string', minLength: 10 }, reveal_bounds: MANUAL_EDIT_BOUNDS_SCHEMA } },
+              lighting: { type: 'string', enum: [...manualLightingKinds] }, receiver_semantic_id: { type: 'string' },
+            } },
             rationale: { type: 'string', description: 'Optional audit/artistic guidance for this semantic ownership assignment.' },
           },
           required: ['semantic_id', 'owner_id', 'role', 'editability'],

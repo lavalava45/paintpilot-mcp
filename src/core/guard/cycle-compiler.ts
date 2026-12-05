@@ -1,4 +1,5 @@
 import { canvasComponent } from '../component-space.js';
+import { manualEditCreation, manualEditPreviewArgs } from '../scene-ownership-plan.js';
 import { validatePainterlySoftening } from './painterly-softening.js';
 import { sceneModelCheckpoint } from './scene-model-checkpoint.js';
 import { createHash } from 'node:crypto';
@@ -976,6 +977,8 @@ function compileCompactPass(
   // independent fields should be corrected in one turn, before any Photoshop dispatch.
   violations.push(...collectSuppliedActionViolations(actions, documentId, registry,
     text(raw.preferred_method_id), text(raw.construction_role)));
+  if (actions.some(step => step.tool === 'photoshop_create_layer' && (step.args as any)?.manual_edit_group !== undefined))
+    violations.push(violation('next_operation', 'manual_edit_group_derived_only', 'Declare transform_group in scene_ownership_plan; group member layer IDs are derived from durable bindings, not action arguments.'));
   const { violations: edgeViolations, edgeIntents, edgeIntentsValid } =
     collectCompactEdgeBindingViolations(raw.edges, actions);
   violations.push(...edgeViolations);
@@ -1205,6 +1208,7 @@ function compileCompactPass(
       directOperation.preview_args = {
         max_dimension_px: visualReviewProfile.whole_max_dimension_px,
         quality: 8,
+        ...manualEditPreviewArgs(context.scene_ownership_plan ? normalizeSceneOwnershipPlan(context.scene_ownership_plan) : undefined, context.logical_layer_owners ?? []),
         ...(visualReviewProfile.require_region && regionBounds ? {
           focus_region: regionBounds,
           focus_max_dimension_px: visualReviewProfile.focus_max_dimension_px,
@@ -1502,7 +1506,7 @@ function compileCompactPass(
   const createArgs = createStep?.args && typeof createStep.args === 'object' && !Array.isArray(createStep.args)
     ? createStep.args as Record<string, unknown>
     : {};
-  const layerName = text(createArgs.name) ?? `Pass ${requestKey}`;
+  let layerName = text(createArgs.name) ?? `Pass ${requestKey}`;
   let rawLayerSeparation = raw.layer_separation_check
     && typeof raw.layer_separation_check === 'object'
     && !Array.isArray(raw.layer_separation_check)
@@ -1939,6 +1943,25 @@ function compileCompactPass(
   // Resolve duplicated technical facts before deciding whether a fresh
   // separation assessment is required. Keep the independent validators below.
   const selectedOwnerId = text(rawLogicalLayer?.hypothesis_id);
+  if (sceneOwnershipPlan && selectedOwnerId && createStep?.tool === 'photoshop_create_layer') {
+    try {
+      const creation = manualEditCreation(sceneOwnershipPlan, selectedOwnerId, owners);
+      if (creation) {
+        const group = creation.manual_edit_group;
+        if (group) {
+          if (group.member_layer_ids.some(id => Array.isArray(raw.protected_layer_ids) && raw.protected_layer_ids.includes(id))) throw new Error('manual_edit_group_protected_member: grouping changes hierarchy; protected members must remain untouched');
+          const relative = createArgs.above_layer_id ?? createArgs.below_layer_id;
+          if (relative !== undefined && !group.member_layer_ids.includes(Number(relative))) throw new Error('manual_edit_group_stack_conflict: place relative to a member of the intended transform group, not an unrelated layer');
+          if (relative === undefined) createArgs.above_layer_id = group.member_layer_ids[0];
+        }
+        const { above_layer_id: plannedAnchor, ...creationArgs } = creation;
+        if (plannedAnchor && createArgs.above_layer_id === undefined && createArgs.below_layer_id === undefined) createArgs.above_layer_id = plannedAnchor;
+        Object.assign(createArgs, creationArgs, group ? { manual_edit_group: { ...group, protected_layer_ids: Array.isArray(raw.protected_layer_ids) ? raw.protected_layer_ids : [] } } : {});
+        createStep.args = createArgs;
+        layerName = creation.name;
+      }
+    } catch (error) { violations.push(violation('next_operation', 'manual_edit_group_invalid', error instanceof Error ? error.message : String(error))); }
+  }
   const layerLifecycle: PaintingLayerLifecycle | undefined = selectedOwnerId && rawLogicalLayer
     ? continuingOwner && !createStep && continuationOwner
       ? { kind: 'continue', ownerId: selectedOwnerId, decision: plannedLogicalDecision as 'continue-logical-layer' | 'adjust',
@@ -3478,6 +3501,16 @@ function compileCompactPass(
     }
   }
 
+  const editPreview = manualEditPreviewArgs(sceneOwnershipPlan, owners);
+  if (editPreview.include_edit_topology) {
+    const last = actions.at(-1);
+    if (last?.tool === 'photoshop_get_preview') last.args = { ...(last.args as object ?? {}), ...editPreview };
+    else if (last && VISUAL_MICROPLAN_MUTATION_TOOLS.has(String(last.tool))) {
+      let id = 'guard_edit_after_preview';
+      while (actions.some(step => step.id === id)) id += '_';
+      actions.push({ id, tool: 'photoshop_get_preview', args: { max_dimension_px: visualReviewProfile.whole_max_dimension_px, quality: 8, ...editPreview } });
+    }
+  }
   const args: Record<string, unknown> = {
     document_id: documentId,
     stage,
@@ -3590,6 +3623,7 @@ function compileCompactPass(
       preview_args: {
         max_dimension_px: visualReviewProfile.whole_max_dimension_px,
         quality: 8,
+        ...editPreview,
       },
       artistic_commentary: text(raw.artistic_commentary) ?? goal,
       ...(text(raw.addresses_problem_id) ? { addresses_problem_id: text(raw.addresses_problem_id) } : {}),

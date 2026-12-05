@@ -142,6 +142,8 @@ export interface PhotoshopPreviewRequest {
   quality: number;
   focusRegion?: PhotoshopPreviewRegion;
   focusMaxDimension?: number;
+  includeEditTopology?: boolean;
+  editUnderlayChecks?: import('./uxp-bridge-client.js').UxpPreviewRequest['edit_underlay_checks'];
 }
 
 export interface PhotoshopPreviewImage {
@@ -160,6 +162,7 @@ export interface PhotoshopPreviewCapture {
   transport: PhotoshopBackendKind;
   whole: PhotoshopPreviewImage;
   focus?: PhotoshopPreviewImage;
+  editTopology?: Record<string, unknown>;
 }
 
 export interface PhotoshopColorSamplePoint {
@@ -413,6 +416,7 @@ export class UxpPhotoshopBackend implements PhotoshopBackend {
       ...(request.focusMaxDimension !== undefined
         ? { focus_max_dimension_px: request.focusMaxDimension }
         : {}),
+      ...(request.includeEditTopology ? { include_edit_topology: true, edit_underlay_checks: request.editUnderlayChecks ?? [] } : {}),
     });
     if (!result.ok) {
       throw new Error(result.error ?? 'uxp_capture_preview_failed');
@@ -422,7 +426,7 @@ export class UxpPhotoshopBackend implements PhotoshopBackend {
     const focus = data.focus === undefined
       ? undefined
       : requirePreviewImage(data.focus, 'uxp_capture_preview_invalid_focus');
-    return { transport: 'uxp', whole, ...(focus ? { focus } : {}) };
+    return { transport: 'uxp', whole, ...(focus ? { focus } : {}), ...(data.edit_topology && typeof data.edit_topology === 'object' && !Array.isArray(data.edit_topology) ? { editTopology: data.edit_topology as Record<string, unknown> } : {}) };
   }
 
   async sampleColor(
