@@ -1313,6 +1313,7 @@ function historyStepsInPayload(payload) {
   return 0;
 }
 function reportedHistorySteps(record) {
+  if (record?.native_history_available === false || record?.checkpoint_origin) return 0;
   for (const body of parseTexts(record?.result)) {
     const ownership = body?.pass_execution?.history_ownership;
     if (ownership?.protocol !== 'photoshop.guard.semantic_pass_history_ownership.v1') continue;
@@ -1325,6 +1326,9 @@ function reportedHistorySteps(record) {
   for (const body of parseTexts(record?.result)) {
     reported = Math.max(reported, historyStepsInPayload(body));
   }
+  // Region batches can commit no regions, a subset, or only a replacement
+  // clear. An absent cursor proof must never create an inferred Undo step.
+  if (record?.tool === 'photoshop_paint_regions') return reported;
   // A successful visual mutation with no explicit history metadata is treated
   // as one undo state, preserving the historical single-step contract.
   return Math.max(1, reported);
@@ -5310,6 +5314,7 @@ export class SessionStore {
     return readDurableOperation(this.file(id), id, record => this.applyReviewResponseTiming(record));
   }
   write(record) {
+    if (record?.checkpoint_origin) throw Error('project_checkpoint_historical_record_read_only');
     this.applyReviewResponseTiming(record);
     writeDurableOperation(this.file(record.id), record);
     this.reviewResponseTimings.delete(record.id);
@@ -5420,6 +5425,9 @@ export class SessionStore {
     const records = this.currentDocumentRecords(documentId, this.records());
     const abandonedOperations = [];
     for (const record of records) {
+      // Checkpoint projections are historical views, not writable receipts.
+      // Their operation IDs still identify the original journal entries.
+      if (record.checkpoint_origin) continue;
       if (isAbandonedRecovery(record) || record.execution === 'not-executed') continue;
       const hasClosureDebt = record.phase !== 'completed'
         || !record.report

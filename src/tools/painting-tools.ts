@@ -1760,6 +1760,7 @@ async function paintRegions(
   backendRouter: PhotoshopBackendRouter,
   args: Record<string, unknown>
 ): Promise<ToolResult> {
+  let dispatchStarted = false;
   try {
     if (!Array.isArray(args.regions) || args.regions.length === 0) {
       throw new Error('regions must be a non-empty array');
@@ -1768,6 +1769,8 @@ async function paintRegions(
     const topology = paintRegionTopologyIssues(args.regions);
     if (topology.length) throw new Error(topology.map(issue => `${issue.code}: ${issue.message}`).join('; '));
     const regions = args.regions.map((region, index) => parseRegion(region, index));
+    const expected = new Map(regions.map((region, index) => [region.id ?? String(index), region]));
+    if (expected.size !== regions.length) throw new Error('region_ids_must_be_unique');
     const clipBounds = parseClipBounds(args.clip_bounds);
     const replacementBounds = parseClipBounds(args.replacement_bounds);
     if (replacementBounds && args.replace_contents !== true) throw new Error('replacement_bounds requires replace_contents=true');
@@ -1780,6 +1783,7 @@ async function paintRegions(
         ? args.document_id
         : undefined;
     const stableCommandId = currentStableCommandId();
+    dispatchStarted = true;
     const result = await invokeUxpPaintRegions({
       ...(documentId !== undefined ? { document_id: documentId } : {}),
       regions,
@@ -1787,11 +1791,39 @@ async function paintRegions(
       ...(replacementBounds ? { replacement_bounds: replacementBounds } : {}),
       ...(clipBounds ? { clip_bounds: clipBounds } : {}),
     }, stableCommandId);
-    if (!result.ok || !result.data) throw new Error(result.error ?? 'uxp_paint_regions_failed');
+    if (!result.ok || !result.data) {
+      if (result.pre_dispatch_rejected === true) throw exactNotExecutedError(result.error ?? 'uxp_paint_regions_failed', 'region_batch_rejected_before_dispatch');
+      throw new Error(result.error ?? 'uxp_paint_regions_failed');
+    }
     const parsed = result.data;
-    return atomicSuccess(`Painted ${regions.length} region${regions.length === 1 ? '' : 's'}`, {
-      region_count: parsed.region_count ?? regions.length,
-      painted_regions: parsed.painted_regions ?? [],
+    const painted = parsed.painted_regions;
+    const seen = new Set<string>();
+    if (!Array.isArray(painted) || parsed.region_count !== painted.length || painted.length > regions.length
+      || (documentId !== undefined && parsed.document_id !== undefined && parsed.document_id !== documentId)
+      || painted.some(row => {
+        const target = expected.get(row?.id);
+        if (!target || seen.has(row.id) || !Number.isSafeInteger(row.layer_id) || row.layer_id <= 0
+          || (target.layerId !== undefined && row.layer_id !== target.layerId)
+          || (row.paint_target?.layer_id !== undefined && row.paint_target.layer_id !== row.layer_id)) return true;
+        seen.add(row.id);
+        return false;
+      })) {
+      throw new Error('paint_region_outcome_unconfirmed: invalid native region receipt; reconcile before retrying');
+    }
+    const replace = args.replace_contents === true;
+    const cleared = parsed.clear_completed === true;
+    if ((replace && !cleared) || (!replace && cleared)) {
+      throw new Error('paint_region_outcome_unconfirmed: replacement clear not verified; reconcile before retrying');
+    }
+    const historySteps = parsed.history_steps;
+    const historyProven = parsed.history_evidence === 'uxp_modal_native_history_cursor'
+      && typeof historySteps === 'number' && Number.isSafeInteger(historySteps) && historySteps >= 0;
+    const details = {
+      region_count: painted.length,
+      requested_region_count: regions.length,
+      painted_regions: painted,
+      missing_region_ids: [...expected.keys()].filter(id => !seen.has(id)),
+      clear_completed: cleared,
       coordinate_space: parsed.coordinate_space ?? 'canvas_pixels',
       document_resolution_dpi: parsed.document_resolution_dpi,
       path_coordinate_scale: parsed.path_coordinate_scale,
@@ -1799,10 +1831,23 @@ async function paintRegions(
       replacement_bounds: parsed.replacement_bounds ?? replacementBounds ?? null,
       ...(stableCommandId ? { stable_command_id: stableCommandId } : {}),
       execution_duration_ms: Date.now() - startedAt,
-      history_steps: 1,
-    });
+      ...(historyProven ? { history_steps: historySteps, history_evidence: parsed.history_evidence } : {}),
+    };
+    if (painted.length !== regions.length) {
+      const noEffect = painted.length === 0 && !cleared && parsed.history_committed === false && historyProven && historySteps === 0;
+      const execution = noEffect ? 'not-executed' : painted.length || cleared ? 'partial' : 'uncertain';
+      return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false,
+        code: 'paint_region_batch_incomplete', execution, details,
+        message: 'Native region batch incomplete; do not replay completed regions or replacement clear. Reconcile actual pixels before a new pass.',
+        suggested_next_tool: 'photoshop_get_preview',
+      }) }] };
+    }
+    if (parsed.history_committed === false) throw new Error('paint_region_outcome_unconfirmed: painted receipts contradict native history finalization');
+    return atomicSuccess(`Painted ${painted.length} of ${regions.length} requested regions; pixel effect not independently verified`, details);
   } catch (error) {
-    return atomicFailureFromError(error);
+    return atomicFailureFromError(dispatchStarted || exactNotExecutedResultFields(error) ? error : exactNotExecutedError(
+      error instanceof Error ? error.message : String(error), 'region_validation_or_readiness_rejected_before_dispatch'
+    ));
   }
 }
 async function paintDabs(

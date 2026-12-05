@@ -68,7 +68,7 @@ describe('canonical painting tools UXP routing', () => {
     });
     bridge.paintRegions.mockResolvedValue({
       ok: true,
-      data: { region_count: 1, painted_regions: ['r1'], coordinate_space: 'canvas_pixels' },
+      data: { region_count: 1, painted_regions: [{ id: 'r1', layer_id: 9 }], coordinate_space: 'canvas_pixels' },
     });
     bridge.paintDabs.mockResolvedValue({
       ok: true,
@@ -124,12 +124,41 @@ describe('canonical painting tools UXP routing', () => {
     const { connection, router } = fixture();
     const tool = createPaintingTools(connection, router).find(t => t.tool.name === 'photoshop_paint_regions')!;
     const replacement_bounds = { left: 1, top: 1, right: 12, bottom: 12 };
+    bridge.paintRegions.mockResolvedValueOnce({ ok: true, data: { region_count: 1, painted_regions: [{ id: '0', layer_id: 9 }], clear_completed: true, history_committed: true, history_steps: 1, history_evidence: 'uxp_modal_native_history_cursor' } });
     const result = await tool.handler({ document_id: 42, replace_contents: true, replacement_bounds,
       regions: [{ layer_id: 9, color: { red: 10, green: 20, blue: 30 },
         contours: [{ points: [{ x: 1, y: 1 }, { x: 10, y: 1 }, { x: 10, y: 10 }] }] }] });
     expect(bridge.paintRegions.mock.calls[0][0]).toMatchObject({ replace_contents: true, replacement_bounds });
     expect(JSON.parse((result.content[0] as any).text).details.replacement_bounds).toEqual(replacement_bounds);
     expect(tool.tool.inputSchema.properties).toHaveProperty('replacement_bounds');
+  });
+
+  it('does not turn absent or contradictory native region receipts into success', async () => {
+    const { connection, router } = fixture();
+    const tool = createPaintingTools(connection, router).find(t => t.tool.name === 'photoshop_paint_regions')!;
+    const args = { document_id: 42, regions: [{ id: 'coat', layer_id: 17, color: { red: 10, green: 20, blue: 30 },
+      contours: [{ points: [{ x: 1, y: 1 }, { x: 10, y: 1 }, { x: 10, y: 10 }] }] }] };
+    for (const data of [{}, { region_count: 1, painted_regions: [] }, { region_count: 1, painted_regions: ['coat'] }]) {
+      bridge.paintRegions.mockResolvedValueOnce({ ok: true, data });
+      const result = await tool.handler(args);
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(textOf(result)).execution).not.toBe('not-executed');
+    }
+    bridge.paintRegions.mockResolvedValueOnce({ ok: false, pre_dispatch_rejected: true, error: 'native rejected before dispatch' });
+    expect(JSON.parse(textOf(await tool.handler(args)))).toMatchObject({ execution: 'not-executed' });
+    bridge.paintRegions.mockResolvedValueOnce({ ok: true, data: { region_count: 0, painted_regions: [], history_committed: false, history_steps: 0, history_evidence: 'uxp_modal_native_history_cursor' } });
+    expect(JSON.parse(textOf(await tool.handler(args)))).toMatchObject({ ok: false, execution: 'not-executed', details: { region_count: 0, requested_region_count: 1, history_steps: 0 } });
+    const second = { ...args.regions[0], id: 'fur' };
+    for (const painted_regions of [[{id:'wrong',layer_id:17}], [{id:'coat',layer_id:9}], [{id:'coat',layer_id:17},{id:'coat',layer_id:17}]]) {
+      bridge.paintRegions.mockResolvedValueOnce({ ok: true, data: { region_count: painted_regions.length, painted_regions } });
+      expect((await tool.handler({...args, regions:[args.regions[0],second]})).isError).toBe(true);
+    }
+    bridge.paintRegions.mockResolvedValueOnce({ ok: true, data: { region_count: 1, painted_regions: [{id:'coat',layer_id:17}], history_committed:true, history_steps:1, history_evidence:'uxp_modal_native_history_cursor' } });
+    expect(JSON.parse(textOf(await tool.handler({...args,regions:[args.regions[0],second]})))).toMatchObject({ok:false,execution:'partial',details:{missing_region_ids:['fur'],history_steps:1}});
+    bridge.paintRegions.mockResolvedValueOnce({ ok: true, data: { region_count: 0, painted_regions: [], clear_completed:true, history_committed:true, history_steps:1, history_evidence:'uxp_modal_native_history_cursor' } });
+    expect(JSON.parse(textOf(await tool.handler({...args,replace_contents:true})))).toMatchObject({ok:false,execution:'partial',details:{clear_completed:true,history_steps:1}});
+    expect((await tool.handler({...args,regions:[args.regions[0],args.regions[0]]})).isError).toBe(true);
+    expect(bridge.paintRegions).toHaveBeenCalledTimes(10);
   });
 
   it('passes nested Guard step identities through setters and paint batches without sibling collisions', async () => {
@@ -199,7 +228,7 @@ describe('canonical painting tools UXP routing', () => {
     const { connection, router } = fixture();
     const target = { layer_id: 9, opacity: 35, fill_opacity: 70, blend_mode: 'normal' };
     const data = kind === 'regions'
-      ? { painted_regions: [{ id: 'r1', layer_id: 9, paint_target: target }] }
+      ? { region_count: 1, painted_regions: [{ id: 'r1', layer_id: 9, paint_target: target }] }
       : { paint_target: target };
     const invoke = kind === 'strokes' ? bridge.paintStrokes : kind === 'dabs' ? bridge.paintDabs : bridge.paintRegions;
     invoke.mockResolvedValueOnce({ ok: true, data });

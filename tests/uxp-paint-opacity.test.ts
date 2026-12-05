@@ -142,6 +142,10 @@ function regionFixture(failure: string, replace = false, outline = false,
             return [];
           }
           return commands.map(c => {
+          if (c._obj === 'get' && c._target?.[0]?._ref === 'historyState') {
+            const index = events.includes('commit') ? 6 : 5;
+            return { count: index, itemIndex: index };
+          }
           if (c._obj === 'get') return { name: 'Target', id: c._target?.[0]?._id };
           if (c._obj === 'select' && c._target?.[0]?._ref === 'layer') {
             const id = c._target[0]._id;
@@ -238,7 +242,9 @@ it.each([
   ]);
   const fills = sequence.filter(r => r.render_mode === 'fill').length;
   expect(f.batchCalls.filter(batch => batch.includes('select:layer'))).toHaveLength(sequence.length + 1);
-  expect(f.batchCalls).toHaveLength(sequence.length * 3 + fills * 2 + 1);
+  // Two bounded History cursor reads per batch, not per region.
+  expect(f.batchCalls).toHaveLength(sequence.length * 3 + fills * 2 + 3);
+  expect(result).toMatchObject({ history_steps: 1, history_evidence: 'uxp_modal_native_history_cursor', history_committed: true });
   expect(f.events.filter(e => e === 'suspend' || e === 'commit' || e === 'abort')).toEqual(['suspend', 'commit']);
   expect(f.doc.activeLayers).toEqual([{ id: 9 }]);
 });

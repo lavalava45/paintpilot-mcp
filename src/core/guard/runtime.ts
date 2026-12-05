@@ -269,6 +269,18 @@ function recordOrEmpty(value: unknown): Record<string, unknown> {
     : {};
 }
 
+// Readiness is not a rebinding operation. A reused numeric Photoshop id may
+// refer to a completely different project after a restart. Compare the live
+// witness without changing either project's durable state.
+function savedDocumentIdentityConflict(artRun: Record<string, unknown> | undefined, observed: Record<string, unknown>): boolean {
+  const instance = recordOrEmpty(artRun?.document_instance);
+  if (instance.identity_pending) return true;
+  const expected = recordOrEmpty(instance.confirmed_host_witness ?? instance.host_witness);
+  if (expected.protocol !== 'photoshop.uxp.document_instance_witness.v1' || !expected.session_id || !expected.token) return false;
+  const witness = recordOrEmpty(observed.instanceWitness);
+  return witness.protocol !== expected.protocol || witness.session_id !== expected.session_id || witness.token !== expected.token;
+}
+
 function compactLayerState(raw: unknown): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const layer = raw as Record<string, unknown>;
@@ -611,7 +623,8 @@ export class EmbeddedGuardRuntime {
     const profileCurrent = await this.profilePreflightCurrent(artRun?.brush_preflight);
     const brushPreflightComplete = profileCurrent && artRun?.brush_preflight?.completed === true;
     const brushRoleContractActive = paintingProfile === 'nontrivial_painting';
-    const identityPending = !!artRun?.document_instance?.identity_pending;
+    const identityPending = !!artRun?.document_instance?.identity_pending
+      || (documentStatus === 'ready' && savedDocumentIdentityConflict(artRun, observed));
     const documentReady = documentStatus === 'ready' && !identityPending;
     const canSubmitBrushIndependentVisualPass = documentReady && artRunBound;
     const canSubmitBrushDependentVisualPass = documentReady
@@ -634,7 +647,7 @@ export class EmbeddedGuardRuntime {
     }
 
     return {
-      document: documentStatus,
+      document: documentStatus === 'ready' && identityPending ? 'identity_unverified' : documentStatus,
       document_id: targetDocumentId,
       active_document_id: activeDocumentId,
       art_run: artRunBound ? 'ready' : 'missing',
@@ -717,7 +730,8 @@ export class EmbeddedGuardRuntime {
       : positiveDocumentId(readiness.active_document?.id)
         ? readiness.active_document!.id
         : null;
-    const documentMatches = activeDocumentId === documentId;
+    const identityConflict = activeDocumentId === documentId && savedDocumentIdentityConflict(artRun, stateDocument);
+    const documentMatches = activeDocumentId === documentId && !identityConflict;
     const activeLayerId = documentMatches && positiveDocumentId(stateLayer.id) ? stateLayer.id : null;
     const brushPreflight = artRun.brush_preflight && typeof artRun.brush_preflight === 'object'
       ? artRun.brush_preflight as Record<string, unknown>
@@ -776,7 +790,8 @@ export class EmbeddedGuardRuntime {
         ? readiness.reason ?? 'uxp_bridge_not_ready'
         : !readiness.revision_match
           ? 'uxp_bridge_revision_mismatch'
-          : `active_document_mismatch:${String(activeDocumentId ?? 'none')}!=${documentId}`;
+          : identityConflict ? 'document_identity_unverified'
+            : `active_document_mismatch:${String(activeDocumentId ?? 'none')}!=${documentId}`;
       for (const capability of methodCapabilities.filter(capability => capability.availability !== 'unavailable')) {
         unavailableMethods.push({ ...methodRow(capability), reason });
       }
@@ -790,6 +805,7 @@ export class EmbeddedGuardRuntime {
       uxp_revision_match: readiness.revision_match,
       document_id: documentId,
       active_document_id: activeDocumentId,
+      document_identity_conflict: identityConflict,
       active_layer_id: activeLayerId,
       active_layer_name: documentMatches && typeof stateLayer.name === 'string' ? stateLayer.name : null,
       painting_profile: profile,
@@ -826,7 +842,7 @@ export class EmbeddedGuardRuntime {
         active_layer_id: activeLayerId,
         active_layer_name: documentMatches && typeof stateLayer.name === 'string' ? stateLayer.name : null,
         layer_target_status: activeLayerId ? 'pinned' : 'unavailable',
-        layer_target_reason: activeLayerId ? null : !documentMatches ? 'active_document_mismatch' : stateProbe.error ?? 'active_layer_identity_unavailable',
+        layer_target_reason: activeLayerId ? null : identityConflict ? 'document_identity_unverified' : !documentMatches ? 'active_document_mismatch' : stateProbe.error ?? 'active_layer_identity_unavailable',
       },
       painting_profile: profile,
       supported_semantic_methods: supportedMethods,
@@ -850,8 +866,12 @@ export class EmbeddedGuardRuntime {
   }
 
   async statusWithCapabilitySnapshots(documentId?: number): Promise<Record<string, unknown>> {
+    const paintReadiness = await this.paintReadiness(documentId);
     let projection = this.store.captureProjectionContext({ capturedAt: Date.now() });
-    const abandoned = await this.autoAbandonMissingDocuments('guard_status_fallback', projection);
+    // Absence by numeric id is insufficient while the active id is known to
+    // have a different witness. Preserve the potential recovery source.
+    const abandoned = paintReadiness.document === 'identity_unverified' ? []
+      : await this.autoAbandonMissingDocuments('guard_status_fallback', projection);
     // Abandonment mutates durable document/operation state. Re-capture only in
     // that exceptional branch; the ordinary status hot path keeps the single
     // request-local journal/state/jobs snapshot captured above.
@@ -866,6 +886,15 @@ export class EmbeddedGuardRuntime {
     const documents = status.documents && typeof status.documents === 'object' && !Array.isArray(status.documents)
       ? status.documents as Record<string, unknown>
       : {};
+    if (paintReadiness.document === 'identity_unverified') {
+      const key = String(paintReadiness.document_id);
+      if (documents[key]) documents[key] = {
+        document_id: paintReadiness.document_id,
+        document_identity: { status: 'unverified', reason: 'live_document_witness_not_verified' },
+        next_required_action: paintReadiness.next_required_action,
+        mutation_allowed: false,
+      };
+    }
     const snapshots: Record<string, unknown> = {};
     for (const key of Object.keys(documents)) {
       const documentId = Number(key);
@@ -902,7 +931,9 @@ export class EmbeddedGuardRuntime {
     }
     return {
       ...status,
-      paint_readiness: await this.paintReadiness(documentId),
+      ...(paintReadiness.document === 'identity_unverified' && status.next_required_action === 'ready'
+        ? { next_required_action: paintReadiness.next_required_action } : {}),
+      paint_readiness: paintReadiness,
       capability_snapshots: snapshots,
     };
   }
@@ -1333,9 +1364,25 @@ export class EmbeddedGuardRuntime {
     const ids = result.isError === true ? undefined : freshDocumentInventory(parseTexts(result));
     if (!ids) return [];
     const openIds = new Set(ids);
+    // A missing numeric ID after a Photoshop restart is not evidence of a
+    // close in the old host session. Keep its artistic obligations intact.
+    const knownWitness = (id: number) => {
+      const instance = recordOrEmpty(state.documents?.[String(id)]?.document_instance);
+      return recordOrEmpty(instance.confirmed_host_witness ?? instance.host_witness);
+    };
+    let liveSession: unknown;
+    if ([...candidateIds].some(id => !openIds.has(id) && knownWitness(id).session_id)) {
+      const observation = await this.uxpStateProbe().catch(() => undefined);
+      const document = recordOrEmpty(observation?.ok ? observation.data?.document : undefined);
+      const witness = recordOrEmpty(document.instanceWitness);
+      if (openIds.has(Number(document.id)) && witness.protocol === 'photoshop.uxp.document_instance_witness.v1' && witness.token) liveSession = witness.session_id;
+    }
     const abandoned = [];
     for (const documentId of candidateIds) {
       if (openIds.has(documentId) || !stillSameCandidate(documentId)) continue;
+      const instance = recordOrEmpty(state.documents?.[String(documentId)]?.document_instance);
+      const expected = knownWitness(documentId);
+      if (instance.identity_pending || (expected.session_id && expected.session_id !== liveSession)) continue;
       abandoned.push(this.store.abandonClosedDocument(documentId, {
         evidence_mode: 'fresh_documents_absence',
         source,

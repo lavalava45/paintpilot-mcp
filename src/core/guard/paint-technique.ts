@@ -14,7 +14,12 @@ export function paintTechniqueKeys(operation: Record<string, any>): string[] {
       const strokes = step.args?.strokes;
       if (!Array.isArray(strokes) || !strokes.length) return [];
       for (const stroke of strokes) {
-        if (String(stroke?.tool ?? 'BRUSH').toUpperCase() !== 'BRUSH') return [];
+        const mechanism = String(stroke?.tool ?? 'BRUSH').toUpperCase();
+        if (mechanism === 'PENCIL' || mechanism === 'SMUDGE' || mechanism === 'ERASER') {
+          keys.add(mechanism.toLowerCase());
+          continue;
+        }
+        if (mechanism !== 'BRUSH') return [];
         const size = stroke?.dynamics?.size;
         const variableWidth = Array.isArray(size) && size.length === 2
           && size.every(v => typeof v === 'number' && Number.isFinite(v) && v > 0)

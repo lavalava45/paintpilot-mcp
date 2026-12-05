@@ -85,6 +85,38 @@ function fixture() {
 }
 
 describe('public painter recovery and evidence (offline mocks only)', () => {
+  it('does not abandon a missing source ID when the inventory belongs to a restarted host', async () => {
+    const f = fixture();
+    const store = f.runtime.store;
+    store.observeDocumentInstance(1327, witness('original', 2));
+    store.updatePaintingState(1327, current => ({ ...current, workflow_lifecycle: { status: 'active' } }));
+    const record = { id: 'missing-source-save', tool: 'photoshop_save_document', args: { document_id: 1327 },
+      phase: 'uncertain', sequence: 3, created_at: '2026-10-15T14:28:58.000Z' };
+    store.write(record);
+    f.registry.register('photoshop_list_documents', { tool: { name: 'photoshop_list_documents', inputSchema: { type: 'object' } },
+      handler: async () => ({ content: [{ type: 'text', text: JSON.stringify({ documents: [{ id: 42 }], count: 1 }) }] }) });
+    const before = readFileSync(store.file(record.id), 'utf8');
+    f.restart();
+    await (f.runtime as any).autoAbandonMissingDocuments('test', undefined, 1327);
+    expect(readFileSync(store.file(record.id), 'utf8')).toBe(before);
+    expect(store.artRunState(1327)?.workflow_lifecycle?.status).toBe('active');
+  });
+  it.each(['restart', 'replace'] as const)('does not advertise a reused id as a ready document after %s', async change => {
+    const f = fixture();
+    const original = f.runtime.store.paintingState();
+    f[change]();
+    const status = await f.runtime.statusWithCapabilitySnapshots(42) as any;
+    expect(status.paint_readiness).toMatchObject({ document: 'identity_unverified', can_submit_visual_pass: false,
+      can_submit_brush_independent_visual_pass: false, can_submit_brush_dependent_visual_pass: false });
+    expect(status.documents['42']).toMatchObject({ document_identity: { status: 'unverified' }, mutation_allowed: false });
+    expect(status.capability_snapshots['42']).toMatchObject({ supported_semantic_methods: [],
+      pinned_targets: { document_matches: false, layer_target_reason: 'document_identity_unverified' } });
+    const handler = createGuardTools(f.runtime).find(t => t.tool.name === 'photoshop_guard_status')!.handler;
+    const publicStatus = JSON.parse((await handler({ document_id: 42 })).content[0].text);
+    expect(publicStatus).toMatchObject({ mutation_allowed: false, document: { document_identity: { status: 'unverified' } } });
+    expect(f.runtime.store.paintingState()).toEqual(original);
+    expect(f.preview).not.toHaveBeenCalled();
+  });
   it('distinguishes real brush techniques after failed dabs without licensing repeated tapered strokes', async () => {
     const f = fixture();
     const store = f.runtime.store;
@@ -111,6 +143,13 @@ describe('public painter recovery and evidence (offline mocks only)', () => {
     });
     expect(await dynamic(dabs)).toEqual(expect.arrayContaining([expect.objectContaining({code:'artistic_strategy_change_required'})]));
     expect(await dynamic(strokes('soft-curve',ordinary))).toEqual([]);
+    for (const tool of ['PENCIL', 'SMUDGE', 'ERASER']) {
+      const native = strokes(`native-${tool}`, { tool, points: ordinary.points });
+      expect(await dynamic(native)).toEqual([]);
+      const mixed = operation(`mixed-${tool}`, dabs.args.steps[0]);
+      mixed.args.steps.push(native.args.steps[0]);
+      expect(await dynamic(mixed)).toEqual(expect.arrayContaining([expect.objectContaining({code:'artistic_strategy_change_required'})]));
+    }
     expect(await dynamic(taper)).toEqual([]);
     store.write(failed(taper, 2));
     const jitter = strokes('repeat-taper',{...ordinary,color:{red:2,green:3,blue:4},dynamics:{size:[8,2],opacity:[85,20],steps:8}});

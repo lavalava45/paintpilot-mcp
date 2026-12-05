@@ -3879,6 +3879,7 @@ async function paintRegions(params = {}) {
     if (region.render_mode === 'outline' && !(Number.isFinite(region.stroke_size) && region.stroke_size > 0 && region.stroke_size <= 5000)) throw new Error('region_outline_style_required');
   }
   if (regions.length < 1) throw new Error('regions must be a non-empty array');
+  if (new Set(regions.map((region, index) => region.id || String(index))).size !== regions.length) throw new Error('region_ids_must_be_unique');
   const clipBounds =
     params.clip_bounds && typeof params.clip_bounds === 'object'
       ? params.clip_bounds
@@ -3974,12 +3975,14 @@ async function paintRegions(params = {}) {
     async (executionContext) => {
       assertRegionDocument();
       const outlineColor = regions.some(region => region.render_mode === 'outline') ? currentForegroundRgb() : null;
+      const beforeHistory = await readNativeHistoryCursor();
       const suspensionId = await executionContext.hostControl.suspendHistory({
         documentID: doc.id,
         name: 'MCP Paint Regions',
       });
       const painted = [];
       let committed = false;
+      let clearCompleted = false;
       let outlineBaseline, outlineState;
       try {
         if (regions.some(region => region.render_mode === 'outline')) {
@@ -3988,6 +3991,7 @@ async function paintRegions(params = {}) {
           outlineState = { ...outlineBaseline };
         }
         if (params.replace_contents === true) {
+          assertModalNotCancelled(executionContext);
           assertRegionDocument();
           await selectVerifiedPaintLayerModal(doc, targets[0].id);
           const selected = await action.batchPlay([{
@@ -4001,9 +4005,11 @@ async function paintRegions(params = {}) {
           assertRegionTarget(targets[0].id);
           const cleared = await action.batchPlay([{ _obj: 'delete', _options: { dialogOptions: 'silent' } }], { synchronousExecution: true });
           if (!Array.isArray(cleared) || cleared.length !== 1 || !cleared[0] || cleared[0]._obj === 'error') throw new Error('component_rebuild_clear_failed');
+          clearCompleted = true;
           await doc.selection.deselect();
         }
         for (let regionIndex = 0; regionIndex < regions.length; regionIndex++) {
+          assertModalNotCancelled(executionContext);
           const region = regions[regionIndex];
           const target = targets[regionIndex];
           // This verified selection is shared by fill and outline. Do not
@@ -4095,12 +4101,21 @@ async function paintRegions(params = {}) {
         if (originalLayerId != null) await selectVerifiedPaintLayerModal(doc, originalLayerId);
         if (outlineColor) setForegroundColorModal(outlineColor);
         await restoreBatchBrushStyle(outlineBaseline, outlineState, Boolean(outlineColor));
+        assertModalNotCancelled(executionContext);
+        const commit = clearCompleted || painted.length > 0;
         committed = true;
-        await executionContext.hostControl.resumeHistory(suspensionId, true);
+        await executionContext.hostControl.resumeHistory(suspensionId, commit);
+        const afterHistory = await readNativeHistoryCursor();
+        const historySteps = commit ? provenNativeHistorySteps(beforeHistory, afterHistory)
+          : beforeHistory && afterHistory && beforeHistory.index === afterHistory.index && beforeHistory.count === afterHistory.count ? 0 : undefined;
         return {
           ok: true,
-          region_count: regions.length,
+          region_count: painted.length,
+          requested_region_count: regions.length,
           painted_regions: painted,
+          clear_completed: clearCompleted,
+          history_committed: commit,
+          ...(historySteps !== undefined ? { history_steps: historySteps, history_evidence: 'uxp_modal_native_history_cursor' } : {}),
           document_id: doc.id,
           document_instance_witness: documentInstanceWitness(doc.id),
           coordinate_space: 'canvas_pixels',
