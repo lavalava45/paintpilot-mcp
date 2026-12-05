@@ -372,11 +372,15 @@ async function nativeRebuild(clearFailure = false, targetIds = [9]) {
     source.indexOf('async function selectLayerByNameMutation(')) + '\n' +
     source.slice(source.indexOf('async function abortFailedPaintBatch('),
       source.indexOf('async function selectStrokeMaskModal('));
-  const block = helpers + '\n' + source.slice(
+  const historyHelpers = source.slice(source.indexOf('async function readNativeHistoryCursor('),
+    source.indexOf('// Read actual layer IDs/parents'));
+  const cancellationHelper = source.slice(source.indexOf('function assertModalNotCancelled('), source.indexOf('function selectPaintbrushToolDescriptor('));
+  const block = helpers + '\n' + historyHelpers + '\n' + cancellationHelper + '\n' + source.slice(
     source.indexOf('async function paintRegions(params'),
     source.indexOf('function previewDocumentDescriptor')
   );
   const events: any[] = [];
+  let historyIndex = 1;
   const doc: any = {
     id: 7,
     activeLayers: [{ id: 9 }],
@@ -393,6 +397,8 @@ async function nativeRebuild(clearFailure = false, targetIds = [9]) {
       if (descriptor._obj === 'select' && typeof descriptor.id === 'number') doc.activeLayers = [{ id: descriptor.id }];
       if (descriptor._obj === 'set' && descriptor.to?._ref === 'path') doc.selection.bounds = { left: 1, top: 1, right: 2, bottom: 2 };
     }
+    if (descriptors[0]._obj === 'get' && descriptors[0]._target?.[0]?._ref === 'historyState')
+      return [{ count: historyIndex, itemIndex: historyIndex }];
     if (descriptors[0]._obj === 'get') return [{ name: 'component', layerKind: 1 }];
     if (clearFailure && descriptors[0]._obj === 'delete') return [{ _obj: 'error' }];
     return [{}];
@@ -406,7 +412,7 @@ async function nativeRebuild(clearFailure = false, targetIds = [9]) {
         fn({
           hostControl: {
             suspendHistory: async () => 1,
-            resumeHistory: async (_: any, commit: any) => events.push(['history', commit]),
+            resumeHistory: async (_: any, commit: any) => { events.push(['history', commit]); if (commit) historyIndex++; },
           },
         }),
     },
@@ -416,6 +422,7 @@ async function nativeRebuild(clearFailure = false, targetIds = [9]) {
     }),
     numericValue: (v: any) => v,
     documentPixelDimension: (v: any) => v,
+    historyStateDescriptor: () => ({ _obj: 'get', _target: [{ _ref: 'historyState' }] }),
     layerByIdDescriptor: (id: number) => ({ _obj: 'get', id }),
     validatePaintTargetDescriptor: () => {},
     bezierCriticalPoints: () => [],
@@ -456,7 +463,8 @@ async function nativeRebuild(clearFailure = false, targetIds = [9]) {
 }
 it('native rebuild clears the exact pixel target before painting in one undo transaction', async () => {
   const { run, events } = await nativeRebuild();
-  await run();
+  const receipt = await run();
+  expect(receipt).toMatchObject({ ok: true, clear_completed: true, history_committed: true, history_steps: 1, region_count: 1, requested_region_count: 1 });
   expect(events.indexOf('select-all')).toBeLessThan(events.indexOf('delete'));
   expect(events.indexOf('delete')).toBeLessThan(events.indexOf('path-added'));
   expect(events).toContainEqual(['history', true]);
