@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { activeCriticFindings } from './critic-finding-status.js';
+import { activeCriticFindings, criticFindingStatus } from './critic-finding-status.js';
 import { criticObligationState } from './critic-obligations.js';
 import { sceneFoundationState, SCENE_FOUNDATION_GUIDANCE } from './scene-foundation.js';
 import { CHAT_CRITIC_CRITERIA, CHAT_CRITIC_PROTOCOL, CONTACT_REVIEW_DESCRIPTION,
@@ -28,6 +28,7 @@ export const PAINTING_COMPLETION_SCHEMA = {
           key,
           { type: 'string', enum: ['pass', 'fail', 'unknown'],
             ...(key === 'contact_and_protection' ? { description: CONTACT_REVIEW_DESCRIPTION }
+              : key === 'brief_fidelity' ? { description: 'Assess the current frame against the original brief, including required focal resolution given the reference, style and requested finish. Recognition alone is not sufficient; intentional sketch or minimalism may be complete without additional detail.' }
               : key === 'editable_parts' ? { description: 'pass requires the same exact whole-scene editable_scope_review: independently editable visible parts match the inventory and actual layers, with no unresolved missing/combined/unknown/unmapped parts. Saved files and labels are not proof.' } : {}) },
         ])
       ),
@@ -163,18 +164,36 @@ export function artisticContinuation(state: any, lastRecord?: any): string | und
     return 'Whole-brief completion is unconfirmed. In the existing exact whole-frame review supply previous_observation.painting_completion={scope:"whole-brief",summary:"concrete observed outcome against original_brief",criteria:{brief_fidelity:"pass|fail|unknown",form_proportions:"pass|fail|unknown",light_material:"pass|fail|unknown",composition_context:"pass|fail|unknown",editable_parts:"pass|fail|unknown",contact_and_protection:"pass|fail|unknown"}}. Correct failed/unknown criteria with one bounded visual pass; no extra reviewer or source reads. An explicit user pause/stop remains allowed.';
   if (reasons.length === 1 && reasons[0] === 'whole_brief_critic_review_required')
     return 'The Painter completion is not yet corroborated by the Critic role on this exact accepted frame and original brief. Request the current whole-frame Critic review in the existing Guard review (no new pixel operation); all five criteria must pass. Same-chat Critic is not independent image evaluation. Correct any failed/unknown criteria before declaring completion.';
-  const failed = COMPLETION_CRITERIA.filter(
+  const failed = paintingCompletionMatchesFrame(state?.painting_completion, state) ? COMPLETION_CRITERIA.filter(
     (key) =>
       state?.painting_completion?.criteria?.[key] &&
       state.painting_completion.criteria[key] !== 'pass'
-  );
+  ) : [];
+  const critic = state?.chat_critic_review;
+  const currentCritic = critic?.protocol === CHAT_CRITIC_PROTOCOL
+    && ['same-chat-role-review', 'host-reported-delegation'].includes(critic.validation)
+    && critic.independent === false
+    && critic.support_review_version === SUPPORT_CONTACT_WEIGHT_REVIEW_VERSION
+    && critic.correction_version === CRITIC_CORRECTION_VERSION
+    && critic.visual_relationship_review_version === VISUAL_RELATIONSHIP_REVIEW_VERSION
+    && critic.document_id === state?.document_id
+    && Boolean(completionIncarnation(state))
+    && critic.frame_sha256 === state?.current_frame?.sha256
+    && Boolean(critic.operation_id) && critic.operation_id === state?.current_frame?.operation_id
+    && critic.brief_sha256 === state?.painting_completion?.brief_sha256
+    && critic.document_incarnation_id === completionIncarnation(state);
+  const correction = currentCritic && failed.length && Array.isArray(critic.findings) ? critic.findings.find((finding: any) =>
+    failed.includes(finding.criterion) && critic.criteria?.[finding.criterion] !== 'pass'
+    && criticFindingStatus(critic, finding) !== 'pass'
+    && (!finding.structural_defect || state.visual_problems?.[finding.structural_defect.id]?.status !== 'resolved')
+    && typeof finding.next_change === 'string' && finding.next_change.trim()) : undefined;
   const defect = failed.length
-    ? `whole-brief criteria: ${failed.join(', ')}`
+    ? `whole-brief criteria: ${failed.join(', ')}${correction ? `; ${correction.criterion}: ${correction.next_change.trim().slice(0, 400)}` : ''}`
     : (state?.active_problem?.summary ?? activeCriticFindings(state ?? {})[0]?.next_change
       ?? state?.last_critique?.primary_mismatch);
   return `Painting remains unfinished after technical closure/save. Continue with one bounded visual pass addressing ${
     typeof defect === 'string' && defect.trim()
-      ? defect.slice(0, 400)
+      ? failed.length ? defect : defect.slice(0, 400)
       : 'the largest unresolved form/proportion/light defect'
   }. Repeated primitive form needs reconstruction, not more accents. Preserve intermediate saves; stop only for an explicit user pause/stop or a concrete blocker. Never claim whole-image completion from a save receipt.`;
 }

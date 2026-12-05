@@ -58,6 +58,40 @@ function jpegMeta(dir: string, name: string, value: number) {
   };
 }
 
+// One deterministic cropped cat study, identical under both briefs. The
+// fur pass adds high-frequency marks but leaves all silhouette/facial axes
+// unchanged. The final state models the native fixture's bounded cheek edit,
+// not an assessment of real Photoshop rendering or an independent Critic.
+function catStudyFrame(dir: string, name: string, stage: 'blank' | 'base' | 'fur' | 'cheek') {
+  const width = 400, height = 300;
+  const data = Buffer.alloc(width * height * 4);
+  const ellipse = (x: number, y: number, cx: number, cy: number, rx: number, ry: number) =>
+    ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1;
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    let rgb = [225, 222, 215];
+    if (stage !== 'blank') {
+      const head = ellipse(x, y, 200, 145, 111, 94);
+      const neck = ellipse(x, y, 200, 251, 83, 79);
+      const ear = y >= 24 && y < 105 && (Math.abs(x - 115) < (y - 24) * .52 || Math.abs(x - 285) < (y - 24) * .52);
+      if (head || neck || ear) {
+        const fur = (stage === 'fur' || stage === 'cheek') && (x + Math.floor(y / 2)) % 11 < 3 ? -32 : 0;
+        rgb = [160 + fur, 132 + fur, 106 + fur];
+        // Identical broad head/neck tone, symmetrical eyes and centered muzzle.
+        if (ellipse(x,y,160,180,40,27) || ellipse(x,y,240,180,40,27)) rgb = [194,170,145];
+        if (stage === 'cheek' && x >= 204 && x <= 280 && y >= 193 && y <= 239 && ellipse(x,y,241,216,39,23)) rgb = [107,87,71];
+        if (ellipse(x,y,153,135,23,13) || ellipse(x,y,247,135,23,13)) rgb = [64,75,50];
+        if (ellipse(x,y,153,135,5,10) || ellipse(x,y,247,135,5,10)) rgb = [27,24,22];
+        if (ellipse(x,y,200,165,12,8)) rgb = [75,49,47];
+      }
+    }
+    data.set([...rgb, 255], (y * width + x) * 4);
+  }
+  const bytes = jpeg.encode({ data, width, height }, 100).data;
+  const file = path.join(dir, name);
+  writeFileSync(file, bytes);
+  return { sha256: createHash('sha256').update(bytes).digest('hex'), materialized_path: file, width, height, mime_type: 'image/jpeg' };
+}
+
 function realDefinition(name: string): ToolDefinition {
   const connection = new PhotoshopConnection({
     detector: { detect: async () => ({ version: 'test', path: 'test', isRunning: true }) },
@@ -81,12 +115,14 @@ function fixture(options: {
   establishedLegacyScene?: boolean;
   brushInventory?: boolean;
   sceneGeometry?: false | 'coherent_3d' | 'orthographic_or_diagrammatic' | 'flat_or_collage' | 'intentional_non_euclidean';
+  catStudy?: boolean;
 } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'compact-contract-regression-'));
   dirs.push(dir);
   const registry = new ToolRegistry();
   const dark = jpegMeta(dir, 'dark.jpg', 30);
   const light = jpegMeta(dir, 'light.jpg', 210);
+  const catFrames = options.catStudy ? Object.fromEntries((['blank', 'base', 'fur', 'cheek'] as const).map(stage => [stage, catStudyFrame(dir, `cat-${stage}.jpg`, stage)])) : undefined;
   let previewCalls = 0;
   const previewArgs: Array<Record<string, unknown>> = [];
   let regionCalls = 0;
@@ -103,7 +139,7 @@ function fixture(options: {
 
   registerReal('photoshop_get_preview', async (args) => {
     previewArgs.push(structuredClone(args));
-    const frame = options.stickyAfter
+    const frame = catFrames ? catFrames[regionCalls > 1 ? 'cheek' : strokeCalls ? 'fur' : regionCalls ? 'base' : 'blank'] : options.stickyAfter
       ? (previewCalls === 0 ? dark : light)
       : ((previewCalls % 2) === 0 ? dark : light);
     previewCalls += 1;
@@ -128,7 +164,7 @@ function fixture(options: {
     content: [{ type: 'text', text: JSON.stringify({ ok: true, document: { id: 42 } }) }],
   }));
   registerReal('photoshop_get_layers', async () => ({
-    content: [{ type: 'text', text: JSON.stringify({ ok: true, layers: [{ id: 7, name: 'Paint' }] }) }],
+    content: [{ type: 'text', text: JSON.stringify({ ok: true, layers: [{ id: 7, name: 'Paint' }, ...(options.catStudy && createdLayerId > 8 ? [{ id: 9, name: 'Cat study' }] : [])] }) }],
   }));
   registerReal('photoshop_select_layer_by_name', async () => ({
     content: [{ type: 'text', text: JSON.stringify({ ok: true, layer: { id: 7, name: 'Paint' } }) }],
@@ -288,6 +324,9 @@ function fixture(options: {
     registry,
     runtime,
     cycle,
+    rawCycle,
+    reviewImage,
+    catFrames,
     status,
     resume,
     setArtRun,
@@ -802,6 +841,277 @@ function physicalStackObservation() {
 }
 
 describe('public compact Guard contract regressions', () => {
+  it.each([
+    ['simple_graphic','nose'],['simple_graphic','sign'],
+    ['nontrivial_painting','nose'],['nontrivial_painting','sign'],
+  ] as const)('manual edit groups through the ordinary Guard executor: %s / %s', async (profile,subject)=>{
+    const f=fixture({sceneGeometry:false});
+    const group={id:subject,name:subject==='nose'?'Нос':'Вывеска'};
+    const base=subject==='nose'?'Морда':'Стена', accent=subject==='nose'?'Блик носа':'Надпись';
+    const names:Record<string,string>={base,neighbor:'Соседняя деталь',primary:group.name,accent};
+    const bounds={left:20,top:20,right:40,bottom:40};
+    const plan:any=semanticSceneOwnershipPlan('manual-'+subject,['base','neighbor','primary','accent']);
+    plan.units.find((row:any)=>row.semantic_id==='primary').manual_edit={action:'move',layer_name:group.name,stationary_semantic_ids:['base','neighbor'],transform_group:group,
+      underlay:{semantic_id:'base',reserve:'Continuous local surface beneath the movable detail',reveal_bounds:bounds}};
+    plan.units.find((row:any)=>row.semantic_id==='accent').manual_edit={action:'recolor',layer_name:accent,stationary_semantic_ids:['base','neighbor','primary'],transform_group:group,
+      ...(subject==='sign'?{underlay:{semantic_id:'primary',reserve:'Blank sign face beneath the editable lettering',reveal_bounds:bounds}}:{lighting:'attached'})};
+    const layer=(id:number,name:string,parent_id:number|null=null,kind='normal')=>({id,name,parent_id,kind,visible:true,opacity:100,blend_mode:kind==='group'?'passThrough':'normal',clipping:false});
+    let layers=[layer(7,'Paint')],nextId=8;
+    const created: any[]=[];
+    const create=vi.spyOn(f.registry.get('photoshop_create_layer')!,'handler').mockImplementation(async args=>{
+      const id=++nextId;const spec=args.manual_edit_group as any;
+      let groupReceipt={};
+      if(spec){
+        const members=spec.member_layer_ids as number[];
+        const gid=++nextId;
+        const index=layers.findIndex(row=>row.id===members[0]);
+        layers.splice(index,0,layer(gid,spec.name,null,'group'),layer(id,String(args.name),gid));
+        for(const row of layers)if(members.includes(row.id))row.parent_id=gid;
+        groupReceipt={manual_edit_group_verified:true,group_id:gid,group_name:spec.name,member_layer_ids:[id,...members]};
+      }else layers.unshift(layer(id,String(args.name)));
+      created.push({id,args:structuredClone(args)});
+      return {content:[{type:'text',text:JSON.stringify({ok:true,details:{layerId:id,layerName:args.name,history_steps:1,...groupReceipt}})}]};
+    });
+    vi.spyOn(f.registry.get('photoshop_get_layers')!,'handler').mockImplementation(async()=>({content:[{type:'text',text:JSON.stringify({ok:true,layers})}]}));
+    const preview=f.registry.get('photoshop_get_preview')!;
+    const original=preview.handler;
+    vi.spyOn(preview,'handler').mockImplementation(async args=>{
+      const result=await original(args);
+      if(args.include_edit_topology===true){
+        const row=result.content[0] as {type:'text';text:string};
+        row.text=JSON.stringify({...JSON.parse(row.text),edit_topology:{protocol:'photoshop.edit_topology.v1',document_id:42,status:'observed',layers,
+          underlay_checks:((args.edit_underlay_checks??[]) as any[]).map(check=>({...check,status:'covered',checked_pixels:(check.bounds.right-check.bounds.left)*(check.bounds.bottom-check.bounds.top),opaque_pixels:(check.bounds.right-check.bounds.left)*(check.bounds.bottom-check.bounds.top)}))}});
+      }
+      return result;
+    });
+    const bind=await body(await f.setArtRun.handler({document_id:42,process_dir:'processes/manual-edit-process/run-01',painting_profile:profile,commentary_mode:'technical'}));
+    expect(bind.ok).not.toBe(false);
+    const execute=async(args:Record<string,unknown>)=>{
+      const result=await body(await f.rawCycle.handler(args));
+      if(!result.job_id)return result;
+      await vi.waitFor(()=>expect(f.runtime.pollJob(String(result.job_id)).state).toBe('completed'));
+      return f.runtime.pollJob(String(result.job_id)).result;
+    };
+    let previous:string|undefined;
+    for(const owner of ['base','neighbor','primary','accent']){
+      const key='manual-'+owner;
+      const action=regionAction('paint-'+owner);action.args.regions[0].layer_id='$steps.layer.details.layerId' as any;
+      let observation:any;
+      if(previous){
+        const delivered=await f.reviewImage.handler({operation_id:previous,review_scope:'whole-scene'});
+        expect(delivered.isError,JSON.stringify(delivered.content.filter(row=>row.type==='text'))).not.toBe(true);
+        const r=(await body(delivered)).artistic_review;
+        const scope=r.editable_scope;
+        observation={observed:'The declared independently editable component is visible in the bounded fixture.',target:'resolved',action:'accept',primitive_footprint:'acceptable',
+          editable_scope_review:{request_id:scope.request_id,parts:scope.parts.map((p:any)=>({semantic_id:p.semantic_id,layer_id:p.layer_id,status:p.layer_id?'independent':'missing',visible:'The fixture keeps this separate owner in its exact physical layer.',
+            ...(p.layer_id&&p.manual_edit_evidence?{manual_edit_review:{status:'pass',visible:'The separate base contains continuous pixels in the planned reveal area.'}}:{})})),unmapped_parts:[]},
+          ...(r.scene_foundation?.required?{scene_foundation:{request_id:r.scene_foundation.request_id,composition:{status:'pass',visible:'The simple layered subject remains visible on the base.'},technique:{status:'pass',visible:'The bounded regions establish separate visible component masses.',sample_region:{left:20,top:20,right:40,bottom:40}}}}:{})};
+      }
+      const result=await execute({...(previous?{previous_operation_id:previous,previous_observation:observation}:{}),next_pass:{
+        request_key:key,document_id:42,goal:'Create distinct '+owner+' component',stage:'GLOBAL_BLOCK_IN',scale:'global',
+        scene_ownership_plan:plan,logical_layer:semanticLogicalLayer(owner,'create-new',{layerName:names[owner]}),
+        layer_separation_check:semanticLayerSeparation(),protected_layer_ids:[7,...created.filter(row=>row.args.name===base||row.args.name===names.neighbor).map(row=>row.id)],
+        actions:[{id:'layer',tool:'photoshop_create_layer',args:{name:names[owner]}},action],
+      }});
+      expect(result.preflight_rejection,JSON.stringify(result)).toBeUndefined();
+      expect(result.execution,JSON.stringify(result)).toMatchObject({phase:'completed',failed:false});
+      if(owner==='primary')expect(layers.filter(row=>row.kind==='group')).toHaveLength(0);
+      previous=key;
+    }
+    expect(create).toHaveBeenCalledTimes(4);
+    expect(created[3].args.manual_edit_group).toMatchObject({name:group.name,member_layer_ids:[created[2].id]});
+    const scope=f.runtime.store.editableScopeRequest(previous!,undefined,true);
+    expect(scope.parts.find((row:any)=>row.semantic_id==='primary').manual_edit_evidence).toMatchObject({physical_status:'pass',group:{status:'verified'},underlay:{coverage:'covered'}});
+    expect(f.runtime.store.semanticLayerOwners(42).map((row:any)=>row.layer_id).sort()).toEqual(created.map(row=>row.id).sort());
+    expect(f.counts().regionCalls).toBe(4);
+  },20000);
+  it('Simple: the identical improved fur frame completes the texture brief but continues the head-turn brief through Painter and Guard', async () => {
+    const commonBrief = 'A simple cropped graphic cat head and neck on plain paper. Preserve the existing palette and editable cat layer. Primary goal: ';
+    const textureGoal = 'show the fur texture.';
+    const turnGoal = 'make the head turn to the right readable.';
+    const run = async (goal: string, continuationEnabled: boolean) => {
+      const f = fixture({ catStudy: true, sceneGeometry: false });
+      const brief = commonBrief + goal;
+      const bound = await body(await f.setArtRun.handler({ document_id: 42, process_dir: 'processes/cat-brief-study-process/run-01', original_brief: brief, painting_profile: 'simple_graphic', commentary_mode: 'technical' }));
+      expect(bound.ok, JSON.stringify(bound)).not.toBe(false);
+      const cycle = async (args: Record<string, unknown>) => {
+        const result = await body(await f.rawCycle.handler(args));
+        if (!result.job_id) return result;
+        const poll = createGuardTools(f.runtime).find(def => def.tool.name === 'photoshop_guard_job_poll')!;
+        for (let i = 0; i < 100; i++) {
+          const progress = await body(await poll.handler({ job_id: result.job_id }));
+          if (['completed', 'failed', 'uncertain'].includes(progress.state)) return progress.result;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        throw new Error(`Fixture job did not complete: ${result.job_id}`);
+      };
+      const review = async (operationId: string) => {
+        const result = await f.reviewImage.handler({ operation_id: operationId, review_scope: 'whole-scene' });
+        expect(result.isError, JSON.stringify(result.content.filter(x => x.type === 'text'))).not.toBe(true);
+        const payload = await body(result);
+        expect(payload.artistic_review.original_brief).toBe(brief);
+        expect(result.content.some(x => x.type === 'image' && createHash('sha256').update(Buffer.from(x.data, 'base64')).digest('hex') === payload.artistic_review.after_sha256)).toBe(true);
+        return payload.artistic_review;
+      };
+      const baseAction: any = regionAction('head-base');
+      baseAction.args.regions[0].layer_id = '$steps.cat-layer.details.layerId';
+      const base = await cycle({ next_pass: {
+        request_key: 'cat-base', document_id: 42, goal: 'Establish the cropped cat head and neck mass.', stage: 'SHAPE', scale: 'global',
+        ...structuredMassContract('cat head and neck'),
+        scene_ownership_plan: semanticSceneOwnershipPlan('cat-study-owners', [{ semanticId: 'cat-study', role: 'Single editable cropped cat study' }]),
+        layer_separation_check: semanticLayerSeparation('new-object', 'moderate', true), logical_layer: semanticLogicalLayer('cat-study', 'create-new', { layerName: 'Cat study' }),
+        protected_layer_ids: [7], actions: [{ id: 'cat-layer', tool: 'photoshop_create_layer', args: { name: 'Cat study' } }, baseAction],
+      }});
+      expect(base.preflight_rejection, JSON.stringify(base)).toBeUndefined();
+      expect(base.execution).toMatchObject({ phase: 'completed', failed: false });
+      const relation = { id: 'head-neck', kind: 'anatomy', part_ids: ['head', 'neck'], expected: 'The cropped head sits continuously on the neck in a recognizable graphic silhouette.', visible: 'The head overlaps the neck with no detached gap; the two eyes and muzzle form a coherent frontal cat.', status: 'pass' };
+      const contact = { criterion: 'contact_and_protection', visible: 'The cropped portrait does not depict ground contact; the existing paper layer remains unchanged.', next_change: 'Preserve the crop and protected paper.' };
+      const scope = (r: any) => ({ request_id: r.editable_scope.request_id, parts: r.editable_scope.parts.map((part: any) => ({ semantic_id: part.semantic_id, layer_id: part.layer_id, status: 'independent', visible: 'The fixture has one separately owned cat raster layer; only its pixels change from the paper-only before frame.' })), unmapped_parts: [] });
+      const foundation = (r: any, textured: boolean) => ({ request_id: r.scene_foundation.request_id,
+        composition: { status: 'pass', visible: 'The whole cropped head and neck appear on the plain paper field.' },
+        technique: textured ? { status: 'pass', visible: 'Directional small repeated fur marks are visible across the brown cat mass.', sample_region: { left: 110, top: 150, right: 145, bottom: 195 } }
+          : { status: 'unknown', visible: 'The flat base does not yet demonstrate the graphic fur treatment.', next_change: 'Add a representative set of fur marks.' } });
+      const criteria = (fidelity: 'pass' | 'fail' | 'unknown') => Object.fromEntries(CHAT_CRITIC_CRITERIA.map(key => [key, key === 'brief_fidelity' ? fidelity : 'pass']));
+      const missingTurn = 'The eyes remain symmetric and the muzzle centered; the rightward turn is unreadable and the cheek merges into the neck.';
+      const change = 'Separate the near cheek from the neck with a broad darker asymmetric tone patch beneath the cheek, preserving the existing fur elsewhere.';
+      const finding = (visible: string, next_change: string, correction_kind: string) => ({ criterion: 'brief_fidelity', visible, next_change, correction_kind });
+      const before = await review('cat-base');
+      const stroke = strokeAction('fur-marks', 9);
+      stroke.args.strokes = Array.from({ length: 8 }, (_, i) => ({ ...stroke.args.strokes[0], points: [{ x: 110+i*5, y: 150 }, { x: 117+i*5, y: 166 }], size: 3 }));
+      const fur = await cycle({ previous_operation_id: 'cat-base', previous_observation: {
+        observed: 'The front-facing head and neck silhouette is established on plain paper; the fur sample is not yet drawn.', target: 'resolved', action: 'accept', primitive_footprint: 'acceptable',
+        scene_foundation: foundation(before, false), editable_scope_review: scope(before),
+        // Shared starting review: no advance judgment of either primary goal.
+        // Only the final review of the common textured frame varies by brief.
+        critic_review: { request_id: before.critic_role.request_id, reviewer: 'same-chat-role', criteria: criteria('unknown'), findings: [contact], visual_relationships: [relation] },
+      }, next_pass: { request_key: 'cat-fur', document_id: 42, goal: 'Develop directional fur marks on the existing cat study.', stage: 'SHAPE', scale: 'medium', region: 'cat-study', region_bounds: { left: 100, top: 100, right: 295, bottom: 245 },
+        layer_separation_check: semanticLayerSeparation('continuation', 'low', false), logical_layer: semanticLogicalLayer('cat-study', 'continue-logical-layer', { layerId: 9 }), protected_layer_ids: [7], actions: [stroke] } });
+      expect(fur.preflight_rejection, JSON.stringify(fur)).toBeUndefined();
+      expect(fur.execution, JSON.stringify(fur)).toMatchObject({ phase: 'completed', failed: false });
+      const after = await review('cat-fur');
+      expect(after.after_sha256).toBe(f.catFrames!.fur.sha256);
+      expect(before.after_sha256).toBe(f.catFrames!.base.sha256);
+      expect(after.after_sha256).not.toBe(before.after_sha256);
+      const sameObservation = 'The directional fur marks are richer, but the eyes are still symmetric, the muzzle centered and the cheek and neck broadly merge.';
+      // Explicit simulated host judgment from the delivered original brief,
+      // not from continuation mode, request key, or a branch in Photoshop.
+      const deliveredGoal = after.original_brief.slice(commonBrief.length);
+      expect([textureGoal, turnGoal]).toContain(deliveredGoal);
+      const turn = deliveredGoal === turnGoal;
+      const fidelity = turn ? 'fail' : 'pass';
+      const finalCriteria = criteria(fidelity);
+      const priorExecution = ['cat-base', 'cat-fur'].map(id => {
+        const row = f.runtime.store.read(id)!;
+        return { tool: row.tool, summary: row.summary, stage: row.stage, scale: row.scale,
+          steps: row.args.steps, logical_layer: row.args.logical_layer, protected_layer_ids: row.args.protected_layer_ids,
+          before: row.before_preview?.sha256, after: row.preview?.sha256 };
+      });
+      const closure = await cycle({ previous_operation_id: 'cat-fur', previous_observation: {
+        observed: sameObservation, target: 'resolved', action: 'accept', primitive_footprint: 'acceptable',
+        scene_foundation: foundation(after, true), editable_scope_review: scope(after),
+        critic_review: { request_id: after.critic_role.request_id, reviewer: 'same-chat-role', criteria: finalCriteria, findings: [contact, ...(turn ? [finding(missingTurn, change, 'form')] : [])], visual_relationships: [relation] },
+        painting_completion: { scope: 'whole-brief', summary: sameObservation + (turn ? ' The requested head turn is not achieved.' : ' The requested texture is achieved; rotation is not requested.'), criteria: { ...finalCriteria, editable_parts: 'pass' } },
+      }});
+      expect(closure.preflight_rejection, JSON.stringify(closure)).toBeUndefined();
+      expect(closure.finalization_rejection, JSON.stringify(closure)).toBeUndefined();
+      expect(closure.closed_previous).toMatchObject({ closed: true, operation_id: 'cat-fur', verdict_recorded: true });
+      const saved = f.runtime.store.artRunState(42);
+      expect(saved.painting_profile).toBe('simple_graphic');
+      expect(saved.chat_critic_review.frame_sha256).toBe(after.after_sha256);
+      expect(saved.chat_critic_review.criteria).toEqual(finalCriteria);
+      expect(f.runtime.store.read('cat-fur').verdict.target_resolved).toBe('yes');
+      const completion = closure.whole_brief_completion;
+      expect(completion).toMatchObject({ completion_allowed: !turn, status: turn ? 'incomplete' : 'completed', evidence: { current_frame_sha256: after.after_sha256, critic_role_approved: !turn } });
+      expect(completion.evidence.brief_sha256).toBe(createHash('sha256').update(brief).digest('hex'));
+      expect(saved.chat_critic_review.brief_sha256).toBe(completion.evidence.brief_sha256);
+      expect(closure.next_state).toBe(turn ? 'continue_required' : 'closed');
+      // The document-scoped readiness projection is intentionally technical;
+      // the documented final-answer contract lives in the global status.
+      const status = await body(await f.status.handler({}));
+      const hostCompletion = status.documents?.['42']?.whole_brief_completion;
+      expect(hostCompletion, JSON.stringify(status)).toMatchObject({
+        completion_allowed: completion.completion_allowed, status: completion.status,
+        evidence: completion.evidence, reasons: completion.reasons,
+      });
+      const counts = f.counts();
+      const beforeContinuation = f.runtime.store.records().map(row => row.id);
+      let correction: any = null;
+      let nextPass: any = null;
+      if (!hostCompletion.completion_allowed) {
+        const resumed = await body(await f.resume.handler({ document_id: 42 }));
+        correction = resumed.task_anchor.next_correction;
+        expect(correction).toMatchObject({ problem_id: 'critic-brief_fidelity', visible: missingTurn, next_change: change, correction_kind: 'form', evidence_sha256: after.after_sha256 });
+        expect(resumed.task_anchor.original_brief).toBe(brief);
+      }
+      // Host Goal is opt-in and external to MCP. Model one enabled host turn
+      // consuming the public continuation signal, not an unconditional test
+      // mutation. No direct calls to compiler, SessionStore or Painter handler.
+      if (continuationEnabled && !hostCompletion.completion_allowed && closure.next_state === 'continue_required') {
+        const paint = vi.spyOn(f.registry, 'execute');
+        const action: any = regionAction('cheek-tone');
+        action.args.clip_bounds = { left: 204, top: 193, right: 280, bottom: 239 };
+        action.args.regions[0] = { ...action.args.regions[0], layer_id: 9, color: { red: 107, green: 87, blue: 71 }, contours: [{ points: [{ x: 210, y: 204 }, { x: 250, y: 194 }, { x: 278, y: 218 }, { x: 247, y: 237 }] }] };
+        nextPass = { request_key: 'cat-cheek-correction', problem_id: correction.problem_id, addresses_problem_ids: [correction.problem_id], document_id: 42, goal: correction.next_change,
+          stage: 'SHAPE', scale: 'medium', region: 'cheek-neck', region_bounds: action.args.clip_bounds, change_domains: ['local-shape'],
+          layer_separation_check: semanticLayerSeparation('continuation', 'low', false), logical_layer: semanticLogicalLayer('cat-study', 'continue-logical-layer', { layerId: 9 }), protected_layer_ids: [7], actions: [action] };
+        const next = await cycle({ next_pass: nextPass });
+        expect(next.preflight_rejection, JSON.stringify(next)).toBeUndefined();
+        expect(next.execution).toMatchObject({ phase: 'completed', failed: false });
+        expect(next.preview.sha256).toBe(f.catFrames!.cheek.sha256);
+        expect(f.counts().regionCalls - counts.regionCalls).toBe(1);
+        expect(f.counts().strokeCalls).toBe(counts.strokeCalls);
+        expect(paint.mock.calls.filter(call => call[0] === 'photoshop_paint_regions')).toHaveLength(1);
+        expect(paint.mock.calls.find(call => call[0] === 'photoshop_paint_regions')?.[1]).toMatchObject({ document_id: 42, regions: [{ layer_id: 9, color: action.args.regions[0].color, contours: action.args.regions[0].contours }] });
+        const record = f.runtime.store.read('cat-cheek-correction');
+        expect(record.operation_receipt).toBeDefined();
+        expect(record.args.protected_layer_ids).toContain(7);
+        expect(record.args.steps.find((step: any) => step.tool === 'photoshop_paint_regions')?.args.clip_bounds).toEqual(action.args.clip_bounds);
+        expect(f.runtime.store.artRunState(42).chat_critic_findings).toEqual(expect.arrayContaining([expect.objectContaining({ visible: missingTurn })]));
+      } else {
+        const retained = f.runtime.store.artRunState(42);
+        if (turn) {
+          expect(completion.reasons).toContain('chat_critic_scene_unfinished');
+          expect(retained.chat_critic_findings).toEqual(expect.arrayContaining([expect.objectContaining({ visible: missingTurn, next_change: change })]));
+          expect(retained.painting_completion.criteria.brief_fidelity).toBe('fail');
+        } else {
+          expect(completion.reasons).toEqual([]);
+          expect(retained.chat_critic_findings).toEqual([]);
+        }
+        expect(f.counts()).toEqual(counts);
+        expect(f.runtime.store.records().map(row => row.id)).toEqual(beforeContinuation);
+        expect(f.runtime.store.read('cat-cheek-correction')).toBeUndefined();
+      }
+      return { after: after.after_sha256, before: before.after_sha256, completion, counts: f.counts(),
+        finalCriteria, sameObservation, priorExecution, correction, nextPass, profile: saved.painting_profile,
+        relation: saved.chat_critic_review.visual_relationships,
+        foundation: { composition: saved.scene_foundation.composition, technique: saved.scene_foundation.technique },
+        editable: saved.editable_scope_review.parts, brief, hostReceipt: closure, continuationEnabled };
+    };
+    const texture = await run(textureGoal, true), rotation = await run(turnGoal, true), rotationOff = await run(turnGoal, false);
+    const shared = (run: typeof texture) => ({ before: run.before, after: run.after, profile: run.profile, priorExecution: run.priorExecution,
+      observed: run.sameObservation, relation: run.relation, foundation: run.foundation, editable: run.editable,
+      otherCriteria: Object.fromEntries(Object.entries(run.finalCriteria).filter(([key]) => key !== 'brief_fidelity')) });
+    expect(shared(rotation)).toEqual(shared(texture));
+    expect(shared(rotationOff)).toEqual(shared(rotation));
+    expect(rotation.completion.evidence.brief_sha256).not.toBe(texture.completion.evidence.brief_sha256);
+    expect(rotationOff.completion).toEqual(rotation.completion);
+    expect(rotationOff.correction).toEqual(rotation.correction);
+    expect(rotationOff.nextPass).toBeNull();
+    expect(rotation.completion.reasons).toContain('chat_critic_scene_unfinished');
+    expect(rotation.counts.regionCalls).toBe(texture.counts.regionCalls + 1);
+    expect(rotation.counts.strokeCalls).toBe(texture.counts.strokeCalls);
+    expect(rotationOff.counts.regionCalls).toBe(texture.counts.regionCalls);
+    expect(rotationOff.counts.strokeCalls).toBe(texture.counts.strokeCalls);
+    console.log('CAT_BRIEF_CYCLE', JSON.stringify({ frame: texture.after, texture: texture.completion.status, turn: rotation.completion.status, turnOff: rotationOff.completion.status, textureCalls: texture.counts.strokeCalls, correctionCalls: rotation.counts.regionCalls - texture.counts.regionCalls, offCorrectionCalls: rotationOff.counts.regionCalls - texture.counts.regionCalls, turnReasons: rotation.completion.reasons, chosenPass: rotation.nextPass }));
+    // Optional local cross-project acceptance: export genuine public cycle
+    // responses for the COS scheduler fixture, never to a real host session.
+    if (process.env.PAINTPILOT_CAT_HOST_RECEIPTS) {
+      writeFileSync(process.env.PAINTPILOT_CAT_HOST_RECEIPTS, JSON.stringify([texture, rotation, rotationOff].map(row => ({
+        brief: row.brief, observed: row.sameObservation, receipt: row.hostReceipt,
+        continuationEnabled: row.continuationEnabled, correction: row.correction?.next_change ?? null,
+      }))));
+    }
+  });
   it('durably activates separately validated geometry and camera on exact PSD save checkpoints, without mutating owner identities', async () => {
     const f = fixture({ sceneGeometry: false });
     const base = await createHotLoopOwner(f, 'scene-checkpoint-base');

@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { chatCriticRequest, validateChatCritic, persistChatCritic, CHAT_CRITIC_CRITERIA } from '../src/core/guard/chat-critic.js';
+import { bindPaintingCompletion, COMPLETION_CRITERIA, wholeBriefCompletionContract } from '../src/core/guard/document-artistic-debt.js';
+import { SCENE_FOUNDATION_VERSION } from '../src/core/guard/scene-foundation.js';
 import {
   comparisonSpecificationForOperation,
   deriveArtisticOutcome,
@@ -34,6 +38,35 @@ function registeredCritic(active: ReturnType<typeof contract>, sha256: string, r
     contract_revision: active.revision,
   };
 }
+
+it.each(['simple_graphic', 'nontrivial_painting'])('evaluates identical facade pixels against distinct briefs in %s', profile => {
+  const frame = { id: 'facade', visual: true, phase: 'completed', args: { document_id: 7 }, preview: { sha256: 'a'.repeat(64) } };
+  const correction = 'Deepen the upper reveals of both windows so the viewer sees the frames recessed into the wall.';
+  for (const watercolor of [false, true]) {
+    const brief = watercolor ? 'Architectural watercolor with readable window depth' : 'Concise flat facade poster';
+    const s: any = { document_id: 7, document_incarnation_id: 'facade-instance', painting_profile: profile,
+      construction_policy: 'enforced', process_dir: 'processes/facade-process/study', original_brief: brief,
+      current_frame: { operation_id: frame.id, sha256: frame.preview.sha256, accepted: true },
+      scene_foundation: { version: SCENE_FOUNDATION_VERSION, document_id: 7, document_incarnation_id: 'facade-instance',
+        brief_sha256: createHash('sha256').update(brief).digest('hex'), composition: { status: 'pass' }, technique: { status: 'pass' } } };
+    const request = chatCriticRequest(frame, s, [frame], true)!;
+    const criteria = Object.fromEntries(COMPLETION_CRITERIA.map(key => [key, watercolor && key === 'brief_fidelity' ? 'fail' : 'pass']));
+    const completion = { scope: 'whole-brief', summary: 'Recognizable facade with two flat window shapes.', criteria };
+    const review = validateChatCritic({ request_id: request.request_id, reviewer: 'same-chat-role',
+      criteria: Object.fromEntries(CHAT_CRITIC_CRITERIA.map(key => [key, criteria[key]])),
+      findings: [{ criterion: 'contact_and_protection', visible: 'The facade rests on the baseline without a visible gap.', next_change: 'Preserve the established grounding.' },
+        ...(watercolor ? [{ criterion: 'brief_fidelity', visible: 'Both windows read as flat shapes rather than recessed frames.', next_change: correction }] : [])],
+      visual_relationships: [{ id: 'facade-placement', kind: 'spatial', part_ids: ['facade', 'windows'], expected: 'Two windows sit within the facade silhouette.', visible: 'Both windows are contained within the facade.', status: 'pass' }]
+    }, request, frame, s, completion)!;
+    Object.assign(s, persistChatCritic(s, review, frame), { painting_completion: bindPaintingCompletion(completion, s, frame.preview.sha256) });
+    const result = wholeBriefCompletionContract(s, 'ready');
+    expect(result.completion_allowed).toBe(!watercolor);
+    if (watercolor) {
+      expect(result.next_required_action).toContain('brief_fidelity');
+      expect(result.next_required_action).toContain(correction);
+    }
+  }
+});
 
 describe('artistic contract semantics', () => {
   it('keeps execution, local artistic, and global brief outcomes independent', () => {

@@ -24,7 +24,7 @@ import {
 } from '../src/core/guard/document-artistic-debt.js';
 import { SessionStore } from '../src/core/guard/session-store.js';
 import { CHAT_CRITIC_CRITERIA, CHAT_CRITIC_PROTOCOL, CRITIC_CORRECTION_VERSION,
-  SUPPORT_CONTACT_WEIGHT_REVIEW_VERSION } from '../src/core/guard/chat-critic.js';
+  SUPPORT_CONTACT_WEIGHT_REVIEW_VERSION, chatCriticRequest } from '../src/core/guard/chat-critic.js';
 import { VISUAL_RELATIONSHIP_REVIEW_VERSION } from '../src/core/guard/visual-relationship-review.js';
 import {
   applyDeterministicPassRepairs,
@@ -670,6 +670,92 @@ it('publishes a fail-closed whole-brief completion decision across saves, false 
   state.workflow_lifecycle.reason = 'user_stop';
   state.painting_completion = undefined;
   expect(wholeBriefCompletionContract(state, 'ready').completion_allowed).toBe(false);
+});
+
+it.each(['simple_graphic', 'nontrivial_painting'])('retains brief-specific focal correction through the actual current-frame review in %s', profile => {
+  const folder = mkdtempSync(path.join(tmpdir(), 'focal-finish-'));
+  try {
+    const file = path.join(folder, 'facade.jpg');
+    const correction = 'Deepen the upper reveals of both windows so the viewer sees the frames recessed into the wall.';
+    // A common flat facade, not two style-dependent image fixtures.
+    const pixels = Buffer.alloc(32 * 32 * 4, 255);
+    for (let y = 5; y < 27; y++) for (let x = 4; x < 28; x++) {
+      const i = (y * 32 + x) * 4;
+      const window = y >= 10 && y < 19 && ((x >= 8 && x < 13) || (x >= 19 && x < 24));
+      pixels.set(window ? [65, 83, 98, 255] : [218, 187, 140, 255], i);
+    }
+    writeFileSync(file, jpeg.encode({ width: 32, height: 32, data: pixels }).data);
+    const sha = createHash('sha256').update(readFileSync(file)).digest('hex');
+    for (const watercolor of [false, true]) {
+      let state: any = { painting_profile: profile, construction_policy: 'enforced',
+        process_dir: 'processes/facade-process/study', original_brief: watercolor ? 'Architectural watercolor with readable window depth' : 'Concise flat facade poster',
+        current_frame: { operation_id: 'facade-1', sha256: sha, accepted: true }, last_critique: { target_resolved: 'yes' } };
+      establishedFoundation(state);
+      let source: any = { id: 'facade-1', sequence: 1, phase: 'completed', visual: true, args: { document_id: 7 },
+        verdict: { disposition: 'accept' }, preview: { sha256: sha, materialized_path: file } };
+      const store: any = Object.create(SessionStore.prototype);
+      store.assertDocumentIdentityVerified = vi.fn();
+      store.paintingState = () => ({ documents: { 7: state } });
+      store.read = () => source;
+      store.visualDeliveryDebt = () => undefined;
+      store.currentDocumentRecords = () => [source];
+      store.activeJobs = () => [];
+      store.sceneOwnershipPlan = () => undefined;
+      store.currentDocumentIncarnationId = () => state.document_incarnation_id;
+      store.records = () => [source];
+      store.editableScopeRequest = () => ({ request_id: 'scope-' + source.id, operation_id: source.id,
+        frame_sha256: source.preview.sha256, scope: 'whole-scene', topology_signature: 'facade-owner',
+        required: true, parts: [{ semantic_id: 'facade', owner_id: 'facade', layer_id: 9, editability: 'independent' }] });
+      store.updatePaintingState = (_id: number, update: any) => { state = update(state); };
+      store.documentNextRequiredAction = () => 'ready';
+      store.constructionBindings = () => [];
+      const assess = (fail: boolean) => {
+        const request = chatCriticRequest(source, state, [source], true)!;
+        const criteria = Object.fromEntries(COMPLETION_CRITERIA.map(key => [key, fail && key === 'brief_fidelity' ? 'fail' : 'pass']));
+        store.explicitCurrentFrameReview({ review_operation_id: source.id, previous_visual_verdict: {
+          painting_completion: { scope: 'whole-brief', summary: fail ? 'The facade reads but the windows have no recessed depth.' : 'The current facade fulfills the requested visible treatment.', criteria },
+          critic_review: { request_id: request.request_id, reviewer: 'same-chat-role',
+            criteria: Object.fromEntries(CHAT_CRITIC_CRITERIA.map(key => [key, criteria[key]])),
+            findings: [{ criterion: 'contact_and_protection', visible: 'The facade is grounded on the baseline.', next_change: 'Preserve the existing grounded silhouette.' },
+              ...(fail ? [{ criterion: 'brief_fidelity', visible: 'The two window openings read as flat rectangles.', next_change: correction }] : [])],
+            visual_relationships: [{ id: 'window-placement', kind: 'spatial', part_ids: ['facade', 'windows'], expected: 'Window openings lie within the facade silhouette.', visible: 'Both window shapes lie inside the facade.', status: 'pass' }] },
+          editable_scope_review: { request_id: 'scope-' + source.id, parts: [{ semantic_id: 'facade', layer_id: 9, status: 'independent', visible: 'The facade occupies its own independently editable layer.' }], unmapped_parts: [] }
+        } }, true);
+      };
+      assess(watercolor);
+      const decision = store.wholeBriefCompletion(7);
+      expect(decision.completion_allowed).toBe(!watercolor);
+      if (!watercolor) continue;
+      expect(decision.next_required_action).toContain('brief_fidelity');
+      expect(decision.next_required_action).toContain(correction);
+      const original = structuredClone(state);
+      // Missing, unrelated, and stale Critic observations cannot supply the correction.
+      for (const critic of [undefined, { ...original.chat_critic_review, frame_sha256: 'old-frame' },
+        { ...original.chat_critic_review, brief_sha256: 'old-brief' },
+        { ...original.chat_critic_review, document_incarnation_id: 'old-document' },
+        { ...original.chat_critic_review, findings: [{ criterion: 'light_material', next_change: correction }] }]) {
+        state = { ...original, chat_critic_review: critic };
+        expect(artisticContinuation(state)).toContain('brief_fidelity');
+        expect(artisticContinuation(state)).not.toContain(correction);
+      }
+      state = original;
+      for (const action of ['reconcile uncertain operation op-7', 'poll active job', 'rollback required', 'User Stop: preserve current work']) {
+        store.documentNextRequiredAction = () => action;
+        expect(store.wholeBriefCompletion(7)).toMatchObject({ completion_allowed: false, next_required_action: action });
+      }
+      store.documentNextRequiredAction = () => 'ready';
+      const repaired = path.join(folder, 'repaired.jpg');
+      for (let x = 8; x < 24; x++) if (x < 13 || x >= 19) pixels.set([30, 40, 55, 255], (10 * 32 + x) * 4);
+      writeFileSync(repaired, jpeg.encode({ width: 32, height: 32, data: pixels }).data);
+      const repairedSha = createHash('sha256').update(readFileSync(repaired)).digest('hex');
+      source = { ...source, id: 'facade-2', sequence: 2, preview: { sha256: repairedSha, materialized_path: repaired } };
+      state = { ...state, current_frame: { operation_id: source.id, sha256: repairedSha, accepted: true } };
+      expect(store.wholeBriefCompletion(7).completion_allowed).toBe(false);
+      assess(false);
+      expect(store.wholeBriefCompletion(7)).toMatchObject({ completion_allowed: true, status: 'completed' });
+      expect(store.wholeBriefCompletion(7).next_required_action).not.toContain(correction);
+    }
+  } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 
 it('adds whole-brief assessment after save without repainting or overwriting the last verdict', () => {
