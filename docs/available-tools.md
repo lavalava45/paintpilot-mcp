@@ -74,6 +74,12 @@ invent a `probe_inventory_id`; preserve the exact output from
 `build_preflight`, including its inventory and runtime witness, when setting
 the art run. Persisted evidence is checked again before brush-dependent
 mutation; outdated profiles cannot be used by stamp placement either.
+For artistic footprints, `record_footprint` can store observed `visual_traits`
+(shape, continuity, edge, weight). `plan_footprints` accepts desired
+`footprint_traits` and also recognizes common Russian/English intent terms.
+Related current reviewed profiles are advisory, not a claim that a different
+intent was already assessed. A matching exact intent can recommend a verified
+current profile directly. Legacy records do not acquire invented traits.
 A stable probe operation is identified by exact
 preset name, occurrence and attempt, independently of inventory and attribution.
 Its durable admission binds the original inventory, source and runtime before
@@ -1257,6 +1263,16 @@ identical color/size/opacity/flow are collapsed into ordered style runs; the too
 never reorders non-adjacent compatible marks. Runs are internally chunked into short
 Photoshop scripts for timeout resilience. Optional `layer_id` pins execution to a stable
 raster layer and restores the previously active layer afterward.
+
+For both stroke and dab tools, `executed_stroke_command_count` counts native
+commands (including grouped/chunked dab commands), not individually visible
+marks. When `footprint_profile_id` is used, `footprint_mode_evidence` separates
+native sample tuples from configuration and actually applied size/opacity/flow
+ranges. Different or unknown modes require assessment in the existing review,
+not a mandatory repeat probe. `footprint_pixel_evidence` confirms target-layer
+batch change; it does not certify individual marks or composited visibility.
+No-effect footprint batches roll back. Use a separate small bounded batch for
+individual artistic details requiring review.
 
 #### `photoshop_paint_regions`
 Fill one or more ordered closed Bezier regions directly into raster layers. This is

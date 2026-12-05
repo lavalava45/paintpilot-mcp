@@ -201,6 +201,29 @@ lease before dispatch (including prepared asynchronous jobs). Do not restamp
 an old preflight with a new runtime witness. Manual non-profile brush roles
 remain distinct; exclusive packs require verified profiles.
 
+For a reviewed artistic footprint, distinguish native preset configuration
+from the actual size/opacity/flow tuples measured during the sample. Strokes
+and dabs report their applied parameter ranges (including defaults and native
+rounding), sample tuples and whether the mode matches. A changed mode is
+permitted but its artistic result is not assessed until the existing review;
+legacy samples without measured tuples remain unverified for mode matching.
+Record only visually observed mark traits (shape, continuity, edge, weight).
+Exact normalized intent can recommend a current reviewed profile; related
+traits, including Russian/English queries, offer candidates for review rather
+than certify suitability for a new intent. No additional mandatory probe.
+
+Ordinary footprint verification reads the exact target layer's canvas coverage
+before and after the batch in 512-pixel grid tiles, including newly occupied
+tiles. The small before-snapshot retains at most 1,048,576 RGBA pixels; larger
+coverage spools individual tiles to private temporary storage and compares them
+sequentially, deleting them before commit or on failure. A 6000 x 4000 canvas
+does not itself disqualify a small layer. Alpha and visible RGB changes count;
+unreadable evidence fails closed, and an unchanged batch rolls back. The native
+command count is separate from requested marks and target-layer pixel evidence;
+neither proves the visibility of individual marks or the final composition.
+Use a separate bounded batch and existing review for a critical individual
+detail. Native qualification of the new paired implementation remains open.
+
 **Activation/migration procedure (operator-owned; completed for the current
 installation on 2026-12-04; see CHANGELOG).** The current migration attestation
 and original evidence must be preserved. This procedure describes the gate
@@ -1035,6 +1058,40 @@ Existing safety and legitimate scope-debt obligations remain in force. For
 already combined pixels, use the existing authorized extraction/reconstruction
 route; no relabeling, destructive splitting or modification of an active run
 merely to satisfy this acceptance task.
+
+**Manual-edit source implementation (2026-12-04).** Both profiles extend the
+existing semantic units with optional, backwards-compatible `manual_edit`:
+one likely action, descriptive layer name, stationary semantic ids, optional
+local underlay reserve and document-pixel reveal bounds, attached/cast/scene-wide
+lighting role and optional semantic transform group. This is planned in the
+ordinary new-owner pass, not an extra tool or separate planning step. A first
+group member remains a normal layer. The compiler derives exact existing owner
+ids for the second and later members; the existing create-layer command creates
+or reuses a neutral pass-through group in one native History suspension and
+checks actual child ids, parent, relative order and protected neighbours.
+Existing masked/effectful or ambiguous grouping boundaries are refused rather
+than changed speculatively. No owner is rebound to a folder, and no layer is
+flattened. A nose and its independent highlight move together; muzzle, eyes and
+cast shadow remain separate. A sign face and separately replaceable lettering
+share a group, while a recolor/hide of lettering alone leaves the face unchanged.
+Where a receiver/underlay has a unique bound layer, it provides default
+above-layer placement; explicit compatible depth placement remains authoritative.
+Scene-wide correction must remain a separate top-level upper layer.
+
+The existing AFTER preview carries actual layer IDs/parents/order and bounded
+read-only layer alpha samples for declared reveal regions (up to sixteen regions
+and one million source pixels total, tiled at 512). A missing, oversized,
+unreadable or effectfully masked reserve is unknown, not pass. Alpha coverage
+does not prove that the base has suitable colour/shape or no baked silhouette;
+the existing editable-scope observation supplies that artistic evidence from
+an observed base or owner-bound pixels. Physical mismatch or unknown manual
+scope remains repairable completion debt, without freezing a separately
+editable owner. Manual transformation and Undo are explicitly not certified
+by the topology receipt. Legacy plans lacking this metadata retain the prior
+review contract. The same capture is used for the evidence, with no new
+mandatory MCP round trip. The two practical scenarios are covered by compiled
+Guard execution and simulated UXP DOM/History regressions; real disposable PSD
+acceptance remains separate.
 
 **Acceptance:** compare equivalent layered portraits and another arbitrary
 compound subject on new explicitly selected runs, starting with Simple. On

@@ -1,6 +1,6 @@
 # Painting Quality Roadmap
 
-Last updated: 2026-12-04
+Last updated: 2026-12-05
 
 **Product target:** better images sooner, faithful to the user's brief, with
 practical layer editability and creative freedom. This is an engineering and
@@ -52,11 +52,11 @@ none is a mandatory replay before ordinary development.
 
 ## P0 — connection and brush execution
 
-- [ ] **Activate the paired artistic-footprint candidate.** Modal ownership,
-  binary descriptor restoration and colon-ID recovery repairs built as
-  `3899de22bbbd` after stage 2 ownership, cancellation and receipt audit;
-  deployment health identifies the
-  old MCP and loaded UXP fingerprints, not a connection outage. Refresh the
+- [ ] **Activate the paired artistic-footprint candidate.** Current integrated
+  candidate `ec6178b31084` includes measured modes, tiled target evidence,
+  command accounting and observed-trait retrieval. Full offline suite:
+  2694/2694. Deployment health confirms matching source/build fingerprints
+  and old loaded MCP/UXP fingerprints, not a connection outage. Refresh the
   external Plugins schema (COS source fix for the obsolete declaration bounds
   is tested but not deployed). Restart only PaintPilot MCP and reload UXP
   through supported controls; verify current deployment health and public
@@ -72,8 +72,11 @@ none is a mandatory replay before ordinary development.
   actual failed/blank strokes or profile admission errors. Ordinary footprint
   strokes/dabs now require target RGBA change before committing History,
   including opaque RGB changes; no-effect batches roll back, and ambiguous
-  finalization is not replayed. Automated regressions pass; native qualification
-  is pending paired activation and current schema. Do not require an
+  finalization is not replayed. Implemented measured sample/applied modes,
+  bounded tiled target-layer comparison, separate native command counts and
+  bilingual observed-trait retrieval. Automated regressions pass; P0 remains
+  open until paired activation and native main/blank-rollback acceptance.
+  Do not require an
   owner-led watercolor/fur qualification series. Exact-preset or exclusive-pack
   requirements still need genuine identity evidence; `brush_probe_baseline_unverified`
   remains an unresolved limitation of the strict probe path unless new evidence
@@ -85,6 +88,18 @@ none is a mandatory replay before ordinary development.
   retain the barrier unless genuine terminal proof is available.
   See [review/probe contracts](PAINTING-WORK-DETAILS.md#reviewprobe-activation-boundary).
 
+- [ ] **Expose the reviewed-footprint route to Painter.** In the ordinary
+  brush guidance, distinguish an exact named preset from a requested mark
+  character. For the latter, show how to reuse a current reviewed candidate
+  from `plan_footprints` via `footprint_profile_id` on a bounded stroke/dab
+  pass. Keep exact identity, exclusive-pack and probe restoration constraints.
+- [ ] **Recognize native changes of technique during recovery.** In
+  `paintTechniqueKeys` and its runtime consumer, distinguish supported
+  PENCIL, SMUDGE and ERASER strokes and retain the mechanisms in mixed
+  batches. Check that a valid pencil pass after exhausted dabs reaches native
+  readiness, a repeated dab still stops, and mixing in an old failed action
+  cannot license its replay.
+
 Canonical layer contract, compiler/SessionStore/runtime audits, typed correction,
 review redelivery, compatible style fallback, panel profile projection, tapered
 stroke continuation and ordinary blur fixes are recorded in CHANGELOG. Do not
@@ -92,7 +107,22 @@ keep separate live-art TODOs for these implemented changes; reopen a concrete
 remaining defect if observed. The current host's review-generation provenance
 and stock-host cancellation claims remain subject to their technical contracts.
 
+- [ ] **Complete cross-ID document recovery.** Live identity quarantine,
+  retained raster-journal verification and read-only historical projections
+  are implemented. A specific recovered document was rebound locally using
+  verified frame and receipt-owned layers; the general public recovery route
+  is not wired yet. Preserve collision archives, uncertain saves, historical
+  provenance and no-replay/no-inherited-Undo boundaries. Region receipt
+  classification and cursor-based History checks require remaining integration
+  review and paired activation.
+
 ## P0 — Autonomous Artistic Progress (E.26a–e) and cycle efficiency
+
+The Simple same-frame/two-brief regression already covers local fur success,
+completion versus a bounded head-turn correction, and continuation On/Off.
+The integrated source also carries exact-frame Critic `next_change` into
+`next_required_action` with the poster/watercolor facade case for both
+profiles. Retain this coverage during further integration.
 
 - [ ] Improve remaining actionable self-recovery, no-gain detection and strategy
   adaptation issues from real traces: complete the brief rather than a local
@@ -127,7 +157,7 @@ and stock-host cancellation claims remain subject to their technical contracts.
 
 ## P1 — Independent Editability by Design (both profiles)
 
-- [ ] Improve the existing component planning and editable-scope guidance for
+- [ ] Source implementation: extend existing component planning and editable-scope guidance for
   manual Photoshop editing: independently movable, resizable, recolorable or
   maskable focal parts should have separate named layers or coherent groups
   (e.g. nose versus muzzle). Keep inseparable marks together, avoid anatomical
@@ -135,6 +165,10 @@ and stock-host cancellation claims remain subject to their technical contracts.
   Use ordinary painting and actual PSD structure as feedback; when needed,
   agents may check bounded edits on a disposable copy, not the user's artwork.
   Preserve layer identity, stack, masks, protected content and Undo.
+  Both profiles use optional backward-compatible manual-edit declarations, delayed semantic
+  grouping and actual layer-tree/underlay evidence on the existing AFTER capture.
+  Automated acceptance covers nose/highlight and sign/lettering; native disposable-PSD
+  movement/scale, mask/underpainting and Undo acceptance remains open.
   [E.7g](PAINTING-WORK-DETAILS.md#e7g).
 
 ## P1 — Adaptive artistic pass sizing
@@ -168,6 +202,31 @@ new code or duplicated prompts in that case. Introduce one useful change at a
 time, observe ordinary painting, correct regressions when found. Preserve both
 profiles and their common safety; no third profile or silent profile upgrade.
 [Detailed criteria](PAINTING-WORK-DETAILS.md#verified-simple-transfer).
+
+## P1 — Artistic choice, fine structure and surface (both profiles)
+
+- [ ] **Match material advice to the actual finding.** In
+  `criticCorrectionIssue`, check a directional texture pass against a
+  reviewed material deficit (e.g. missing wood grain). The same pass must
+  leave a structural tilt defect open. Keep Simple advisory and preserve
+  owner, geometry and execution-integrity checks in both profiles.
+- [ ] **Scope the open-brief prompt.** Keep the four-family narrative
+  exercise as an option for storytelling briefs. Let an abstract study,
+  ornament or typographic poster choose a premise suited to its brief.
+- [ ] **Carry thin structural details through finish review.** Extend the
+  existing focal-finish guidance. Choose details by what they explain at
+  delivery size; anchor a bounded stroke group to its object (e.g. hands and
+  ticks to a dial, visible spokes to hub and rim, handles to door leaves).
+  Inspect attachment and occlusion in the existing focus view and readability
+  at composition scale. Preserve deliberate simplification and quiet areas.
+- [ ] **Generate the support texture when the brief calls for it.** For
+  watercolor or pencil on textured paper, let Painter build an editable
+  procedural surface in Photoshop without a scan. Start with the existing
+  noise-texture route on the verified selected texture layer; choose scale,
+  opacity, blending and additional marks from the image. On the first
+  ordinary review after a wash, compare paper white, a midtone and a fine
+  dark line. Adjust if the wash hides the grain or uniform noise obscures
+  linework. Keep smooth-paper and clean digital finishes available.
 
 ## Deferred per-Guard qualification program
 

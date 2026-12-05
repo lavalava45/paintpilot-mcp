@@ -1,5 +1,56 @@
 # Changelog
 
+- 2026-12-05 — **Integrated Guard recovery, region receipts, manual editability and Critic continuation source checkpoint.** Quarantine reused document IDs, verify retained raster journals, preserve read-only history and classify exact native region receipts. Derive editable component groups from durable owners and capture native topology. Retain brief-specific Critic corrections on exact reviewed frames. TypeScript and UXP syntax passed; ten owning suites covered 328 tests (326 passed initially; two isolated region-rebuild VM fixtures lacked newly used History/cancellation helpers, then the affected 19-test suite passed after fixture repair). A specific live document was rebound locally with its accepted frame and owners; generic public cross-ID restoration, remaining integration review, native manual edit/Undo acceptance and paired deployment are still open. No live build or artwork change in this repository consolidation.
+
+- 2026-12-04 — **Simple brief-dependent Critic → Painter continuation regression.**
+  Reused the public Guard integration fixture with identical deterministic cat
+  BEFORE/AFTER pixels under two briefs. The texture pass succeeds locally in
+  both; texture-only completes, while the required head turn retains a failed
+  brief-fidelity criterion and `continue_required`. The simulated enabled
+  host consumes the public completion status and resume correction, then the
+  actual Guard compiler/runtime dispatches exactly one bounded cheek-tone
+  region to the existing owner with the paper layer protected. The correction
+  remains unverified artistically until review. No production change or new
+  technique requirement; 167/167 owning tests passed, with the final added
+  public-status assertion passing the targeted rerun. Host scheduling and
+  real Photoshop rendering were simulated, not claimed as live acceptance.
+
+  Follow-up causal audit: the three cases now share the same initial review,
+  compiled base/fur commands, image hashes, profile, ownership, foundation,
+  relationships and all non-brief criteria. Only the delivered original goal
+  changes the simulated final Critic judgment. With explicit continuation Off,
+  the head-turn debt and returned correction are identical to Goal On and no
+  new mutation is initiated. Exported the actual three public closure receipts
+  via `PAINTPILOT_CAT_HOST_RECEIPTS` and tested the existing COS FORK Goal
+  implementation (checkout `9ec5868c`) in isolated temporary state: texture On
+  accepts STOP (`no-reply`, one mocked helper call); head-turn On rejects the
+  unsupported STOP and prepares the matching correction (`ready`, two helper
+  calls); head-turn Off records a handled reply with zero helper calls or draft.
+  Existing COS targeted suite: 16 PASS; cross-component receipt cases: 3 PASS.
+  No COS source changes. The live PaintPilot pair is still older than the
+  current build `ec6178b31084` (MCP `af11c7ce1975`, loaded UXP source marker
+  `0e9e3db2df0e`); global Guard status requires public resume for retained
+  document 1016 while ping reports no open documents. Native execution and
+  actual browser delivery remain unverified; no restart or user mode change.
+
+- 2026-12-04 — **Artistic footprint mode, tile evidence, command accounting and
+  observed-trait retrieval.** Persist actual native sample mode tuples; report
+  applied parameter ranges independently of preset configuration, allowing
+  changed modes without claiming reviewed artistic suitability. Verify target
+  RGBA coverage in bounded 512-pixel tiles, with private disk-backed before
+  snapshots for large layers, blank rollback and cleanup. Separate executed
+  native commands from requested marks and batch pixel-change evidence in both
+  atomic and compact Guard results. Store only observed traits and surface
+  current reviewed bilingual matches as advisory candidates. Preserve legacy
+  observations without inventing modes or traits, and retain probe admission,
+  identity, inventory and restoration gates. Six owning suites: 143/143 PASS;
+  full Vitest: 229 files, 2694/2694 PASS. TypeScript, UXP syntax, public schema
+  audit, acceptance matrix, contract preservation and diff check PASS; ESLint
+  0 errors / 209 warnings. Published paired build `ec6178b31084` on retry after
+  Windows denied the initial dist rename. Deployment health verifies source
+  and dist match; loaded MCP/UXP still require restart/reload at an authorized
+  artist pause. Native acceptance and activation pending.
+
 - 2026-12-04 — **Simple artistic method transfer: edge preservation, optional
   form analysis, and smooth color fields.** Qualified existing consolidation
   with a Simple adjacent-edge/bounds/owner/order regression; no duplicate
