@@ -1645,3 +1645,29 @@ Do not retain an active TODO solely because a separate artistic test has not bee
 Keep only applicable safety, deployment, concrete dependency and release gates mandatory;
 historical artistic acceptance stays here as reference, not a blocker. Optional exploration/tool migrations/caching/transport/thumbnail/anatomy pipelines
 need decision-changing evidence; follow [external intake](external-intake.md).
+
+## Native preset readback reproduction
+
+Observed on the live UXP bridge on 2026-12-05 (revision
+`compact-v2-20261019-owner-binding-v20`): selecting `Hard Round Pressure Size`
+changed observed hardness 93 → 100 and spacing 12 → 25. Both native select
+responses lacked a useful identity, no select notifications were captured,
+and independent currentToolOptions readback reported no preset name. The
+computed tip and false pressure-override flags did not establish the requested
+preset or dynamics. Guard returned brush_setter_unverified, recorded possible
+preparation side effects, and did not start layer creation or painting. Fresh
+state/preview reconciliation resolved the operation as partial, not successful
+selection; a subsequent separately authored generic-brush diagnostic executed
+two native stroke commands without claiming exact preset identity.
+
+The absence of notifications does not distinguish failed subscription, event
+suppression or late delivery. On the current paired build, use an authorized
+disposable document and compare listener registration, actual UI selection
+notifications versus programmatic selection, native responses and independent
+readback. Record only observed pressure/dynamics evidence. The exact-name path
+must remain fail-closed when identity is missing; the generic/footprint path
+requires actual reviewed marks and verified configuration. No blind retry,
+name echo, or use of sampled-tip identity as a preset identity. Native
+activation and exact-name acceptance remain open.
+
+Related API feedback: https://forums.creativeclouddeveloper.com/t/need-help-finding-the-active-brush-presets-name/11437

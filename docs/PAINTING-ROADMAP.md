@@ -88,6 +88,14 @@ none is a mandatory replay before ordinary development.
   retain the barrier unless genuine terminal proof is available.
   See [review/probe contracts](PAINTING-WORK-DETAILS.md#reviewprobe-activation-boundary).
 
+- [ ] **Resolve the native preset identity/readback boundary (reproduced 2026-12-05).**
+  A named pressure-size preset changed effective brush settings without returning
+  its name or a select notification. Guard correctly stopped before any visual
+  mutation and reconciled partial preparation. Diagnose native evidence on a
+  disposable document and qualify the reviewed-footprint alternative; never
+  infer preset identity or pressure behavior from hardness/spacing alone.
+  See [native preset readback reproduction](PAINTING-WORK-DETAILS.md#native-preset-readback-reproduction).
+
 - [ ] **Expose the reviewed-footprint route to Painter.** In the ordinary
   brush guidance, distinguish an exact named preset from a requested mark
   character. For the latter, show how to reuse a current reviewed candidate
